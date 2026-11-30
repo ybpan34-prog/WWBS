@@ -1013,7 +1013,11 @@ def playable_action(frame, page, festival=None, *, skip_commission=False, ceremo
     if page is None and frame.find('周年校庆', region=(.40, .17, .95, .30)):
         return control(frame.find('百年校史与教学理念', region=(.57, .33, .91, .45)))
     if page is None and frame.find('收到成片', region=(.40, .28, .98, .39)):
-        return control(frame.find('尽快准备备案', region=(.55, .45, .95, .54)))
+        for label in ('尽快准备备案', '选择相信小克'):
+            card = frame.find(label, region=(.53, .45, .95, .80))
+            if card and academy_card_enabled(frame, card):
+                return control(card)
+        return academy_card_choice(frame)
     if page is None and frame.find('时间和人手', region=(.40, .22, .98, .33)):
         return control(frame.find('再想想办法', region=(.55, .70, .95, .81)))
     if page is None and frame.find('有什么评价', region=(.40, .22, .98, .34)):
