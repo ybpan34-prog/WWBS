@@ -36,7 +36,6 @@ class LocalAgentTests(unittest.TestCase):
         cases = {
             "卡提希娅，帮我做做日常": "run_daily",
             "帮我把周常奖励拿满": "run_weekly_rewards",
-            "运行周常拿满星声": "run_weekly_astrite",
             "执行30次4C": "run_4c_30",
             "执行十次4C": "run_4c_10",
             "帮我诊断程序": "diagnose",

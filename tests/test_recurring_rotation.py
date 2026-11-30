@@ -3,7 +3,7 @@ import threading
 import tkinter as tk
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import app
 from combat_rotation import RotationClock, default_store, new_module, validate_store
@@ -71,7 +71,8 @@ class RecurringRotationTests(unittest.TestCase):
                 elif kind=='ultimate':
                     runner._cast_timed_ultimate.assert_called_once()
                 else:
-                    runner.controller.press_key.assert_called_once_with('Q',120)
+                    self.assertEqual(runner.controller.press_key.call_args_list,
+                                     [call(str(item['slot']), 65), call('Q', 120)])
 
     def test_maximized_rotation_lists_fill_viewport_and_shrink_remains_scrollable(self):
         root=tk.Tk()

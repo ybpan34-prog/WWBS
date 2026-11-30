@@ -111,7 +111,7 @@ TEMPLATES_DIR = APP_DIR / "templates"
 DEFAULT_GROUP_KEY = "default"
 APP_ICON = APP_DIR / "wwbs.ico"
 APP_VERSION = "1.6.5"
-APP_BUILD = 2
+APP_BUILD = 3
 COMBAT_PRESETS_CONFIG = (Path(sys.executable).resolve().parent
                          if getattr(sys, "frozen", False) else APP_DIR) / "combat-presets.json"
 RUN_NOTICE_DIR = APP_DIR / "assets" / "run-notice"
@@ -680,9 +680,23 @@ STOP_HOTKEY_LABEL = "Ctrl + Alt + S"
 MOD_ALT = 0x0001
 MOD_CONTROL = 0x0002
 MOD_NOREPEAT = 0x4000
-VK_S = 0x53
-VK_CONTROL = 0x11
-VK_ALT = 0x12
+HOTKEY_MODIFIERS = {"CTRL": (MOD_CONTROL, 0x11), "ALT": (MOD_ALT, 0x12),
+                    "SHIFT": (0x0004, 0x10), "WIN": (0x0008, 0x5B)}
+HOTKEY_DEFAULTS = (STOP_HOTKEY_LABEL, "Ctrl + Alt + T", "Ctrl + Alt + B")
+HOTKEY_KEYS = {**{key: ord(key) for key in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"},
+               **{f"F{index}": 0x6F + index for index in range(1, 25)},
+               "SPACE": 0x20, "TAB": 0x09, "ENTER": 0x0D, "ESC": 0x1B,
+               "INSERT": 0x2D, "DELETE": 0x2E, "HOME": 0x24, "END": 0x23,
+               "PAGEUP": 0x21, "PAGEDOWN": 0x22, "LEFT": 0x25, "UP": 0x26, "RIGHT": 0x27, "DOWN": 0x28}
+
+
+def parse_task_hotkey(text):
+    parts = [part.strip().upper() for part in text.split("+")]
+    modifiers = parts[:-1]
+    if (parts[-1] not in HOTKEY_KEYS or len(set(modifiers)) != len(modifiers)
+            or any(part not in HOTKEY_MODIFIERS for part in modifiers)):
+        raise ValueError("请输入类似 Ctrl + Alt + S 或 F8 的快捷键。")
+    return sum(HOTKEY_MODIFIERS[part][0] for part in modifiers), HOTKEY_KEYS[parts[-1]]
 WM_HOTKEY = 0x0312
 WM_QUIT = 0x0012
 DIAGNOSTIC_START_TEMPLATE = "menu1.png"
@@ -896,7 +910,6 @@ PET_AGENT_FALLBACKS = {
 AGENT_TASK_LABELS = {
     "run_daily": "一键日常（2轮双倍）",
     "run_weekly_rewards": "周常拿满奖励（15轮）",
-    "run_weekly_astrite": "周常拿满星声（13轮）",
     "run_4c_30": "4C刷取（30次）",
     "stop_task": "停止当前任务",
     "diagnose": "运行诊断",
@@ -1080,6 +1093,7 @@ class App:
         self.theme_banner_photo = None
         self.theme_banner_source = None
         self._theme_banner_resize_job = None
+        self._load_task_hotkeys()
         self._hotkey_thread_id: int | None = None
         self._hotkey_registered = False
         self._hotkey_ready = threading.Event()
@@ -1831,7 +1845,6 @@ class App:
         actions = {
             "run_daily": lambda: self._start_daily_routine(require_confirmation=False),
             "run_weekly_rewards": lambda: self._start_enabled_real(15, require_confirmation=False),
-            "run_weekly_astrite": lambda: self._start_enabled_real(13, require_confirmation=False),
             "run_4c_30": lambda: self._start_named_task_real("4C刷取", 30, require_confirmation=False),
             "stop_task": self._stop,
             "diagnose": self._diagnose_runtime,
@@ -2720,7 +2733,7 @@ class App:
 
     @staticmethod
     def _normalize_start_action_order(saved) -> list[str]:
-        defaults = ["weekly_rewards", "weekly_astrite", "daily", "combat_4c_custom", "boss_challenge", "forgery", "tower",
+        defaults = ["weekly_rewards", "daily", "combat_4c_custom", "boss_challenge", "forgery", "tower",
                     "lahai_blocks", "second_solaris"]
         if not isinstance(saved, list):
             return defaults
@@ -2800,6 +2813,9 @@ class App:
                       highlightthickness=0, cursor="hand2", takefocus=True)
         card._keep_canvas_style = True
         self._start_action_cards[key] = card
+        if not hasattr(self, "_quick_task_commands"):
+            self._quick_task_commands = {}
+        self._quick_task_commands[key] = (title, command)
         control_rows = []
         for index, (label, variable, values, on_change) in enumerate(controls):
             row = Frame(card, bg=COLORS["panel_alt"])
@@ -3226,11 +3242,10 @@ class App:
         action_list = Frame(left, bg=COLORS["panel"])
         action_list.pack(fill=X)
         self._start_action_cards = {}
+        self._quick_task_commands = {}
         self._start_action_order = self._load_start_action_order()
         self._make_start_action_card(action_list, "weekly_rewards", "周常拿满奖励", "完成周常并领取可用奖励",
                                      lambda: self._start_enabled_real(15), "weekly")
-        self._make_start_action_card(action_list, "weekly_astrite", "周常拿满星声", "完成本周星声目标",
-                                     lambda: self._start_enabled_real(13), "weekly")
         self._make_start_action_card(
             action_list, "daily", "一键日常（2轮双倍）", "先选择无音区，再运行两轮挑战",
             self._start_daily_routine, "daily", with_zone=True,
@@ -3246,7 +3261,7 @@ class App:
                 ("次数", self.boss_challenge_count, None, self._save_boss_challenge_settings),
             ),
         )
-        self._make_start_action_card(action_list, "tower", "深塔挑战", "靠近光球开战，已有怪物时直接战斗",
+        self._make_start_action_card(action_list, "tower", "自动战斗", "可用于深塔挑战，大世界，海墟，聚落",
                                      self._start_tower_challenge, "tower")
         self._make_start_action_card(action_list, "forgery", "凝素领域挑战",
                                      "选择关卡和次数，使用分配的战斗轴", self._start_forgery, "forgery",
@@ -3264,7 +3279,7 @@ class App:
         Label(left, text="提示：将鼠标放在无音区或键位上滚动滚轮，可快速切换选项。",
               fg=COLORS["muted"], bg=COLORS["panel"],
               wraplength=430, justify=LEFT).pack(anchor="w", pady=(1, 4))
-        self._rounded_button(left, f"停止当前任务（{STOP_HOTKEY_LABEL}）", self._stop).pack(fill=X, pady=(3, 11))
+        self._rounded_button(left, "停止当前任务", self._stop).pack(fill=X, pady=(3, 11))
         Label(left, text='快捷键：运行时快速停止，空闲时重新运行上次任务。',
               fg=COLORS['muted'], bg=COLORS['panel'], wraplength=500).pack(anchor='w', pady=(0, 8))
 
@@ -3822,7 +3837,7 @@ class App:
         mode_row.pack(fill=X, pady=(0, 10))
         Label(mode_row, text="导入后用于", bg=COLORS["panel"], fg=COLORS["text"]).pack(side=LEFT, padx=(0, 8))
         choices = {"仅新增预设": (), "4C 刷取": ("combat_4c",), "一键日常": ("daily",),
-                   "4C 与日常": ("combat_4c", "daily"), "深塔挑战": ("tower",),
+                   "4C 与日常": ("combat_4c", "daily"), "自动战斗": ("tower",),
                    "所有战斗模式": tuple(COMBAT_MODES)}
         mode = StringVar(value="仅新增预设")
         self._rounded_picker(mode_row, mode, list(choices), lambda: None).pack(fill=X, expand=True)
@@ -4598,6 +4613,8 @@ class App:
         Label(self.settings_tab, text="高级设置", font=("Microsoft YaHei UI", 13, "bold")).pack(anchor="w")
         Label(self.settings_tab, text="普通使用 PC 客户端模式即可。只有使用模拟器时才需要切换到 ADB。", fg="#5f6b7a").pack(anchor="w", pady=(2, 12))
 
+        self._build_task_hotkey_settings()
+
         local_box = self._card_body(self.settings_tab)
         local_box.pack(fill=X, pady=(0, 14))
         Label(local_box, text="本地设置", font=(FONT_FAMILY, 11, "bold"),
@@ -5130,7 +5147,6 @@ class App:
                     "chat": self._open_cartethyia_chat,
                     "chat_history": self._show_pet_chat_history,
                     "run_rewards": lambda: self._start_enabled_real(15, require_confirmation=False),
-                    "run_astrite": lambda: self._start_enabled_real(13, require_confirmation=False),
                     "run_daily": lambda: self._start_daily_routine(require_confirmation=False),
                     "run_4c_custom": self._start_custom_4c,
                     "stop_task": self._stop,
@@ -5214,6 +5230,8 @@ class App:
             self._log(f"拉海洛方块任务停止，正在检查活动画面：{detail}")
         elif self._task_with_action(getattr(self, "_last_started_tasks", ()), "second_solaris"):
             self._log(f"第二索拉任务停止，正在检查活动画面：{detail}")
+        elif self._task_with_action(getattr(self, "_last_started_tasks", ()), "daily_routine"):
+            self._log(f"一键日常已停止，正在检查当前游戏画面：{detail}")
         else:
             self._log(f"自动周本启动条件未满足，已快速报告并进入后台诊断：{detail}")
         self._diagnose_runtime(announce=False)
@@ -5567,57 +5585,140 @@ class App:
             self._hotkey_stop_only.set()
         self._hotkey_triggered.set()
 
-    def _start_stop_hotkey(self) -> None:
-        self.root.bind_all("<Control-Alt-s>", self._handle_local_stop_hotkey, add="+")
-        if not hasattr(self, '_hotkey_shutdown'):
-            self._hotkey_shutdown = threading.Event()
-            self._hotkey_stop_only = threading.Event()
-        self._hotkey_listener_active = True
-        def listen():
+    def _load_task_hotkeys(self):
+        try:
+            settings = json.loads(APP_SETTINGS_CONFIG.read_text(encoding="utf-8"))
+            labels = tuple(settings.get("task_hotkeys", HOTKEY_DEFAULTS))
+            bindings = tuple(parse_task_hotkey(label) for label in labels)
+            if len(bindings) != 3 or len(set(bindings)) != 3:
+                raise ValueError
+            self._task_hotkey_target = settings.get("task_hotkey_target", "daily")
+        except (OSError, ValueError, AttributeError, TypeError):
+            labels = HOTKEY_DEFAULTS
+            bindings = tuple(map(parse_task_hotkey, labels))
+            self._task_hotkey_target = "daily"
+        self._task_hotkey_labels = labels
+        self._task_hotkey_bindings = bindings
+        self._task_hotkey_events = queue.SimpleQueue()
+
+    def _build_task_hotkey_settings(self):
+        if not hasattr(self, "_task_hotkey_labels"):
+            self._load_task_hotkeys()
+        box = self._card_body(self.settings_tab)
+        box.pack(fill=X, pady=(0, 14))
+        Label(box, text="全局快捷键", bg=COLORS["panel_alt"], font=(FONT_FAMILY, 11, "bold")).pack(anchor="w")
+        self._task_hotkey_fields = []
+        for label, value in zip(("停止／重跑上次任务", "运行指定快捷任务", "开启自动战斗"), self._task_hotkey_labels):
+            row = Frame(box, bg=COLORS["panel_alt"])
+            row.pack(fill=X, pady=(6, 0))
+            Label(row, text=label, width=17, anchor="w", bg=COLORS["panel_alt"]).pack(side=LEFT)
+            field = StringVar(master=self.root, value=value)
+            self._task_hotkey_fields.append(field)
+            Entry(row, textvariable=field, width=20).pack(side=LEFT)
+        tasks = getattr(self, "_quick_task_commands", {})
+        self._task_hotkey_choices = {title: key for key, (title, _) in tasks.items()}
+        if self._task_hotkey_target not in tasks:
+            self._task_hotkey_target = "daily"
+        current = tasks.get(self._task_hotkey_target, ("", None))[0]
+        self._task_hotkey_selection = ttk.Combobox(box, state="readonly", values=tuple(self._task_hotkey_choices))
+        self._task_hotkey_selection.set(current)
+        self._task_hotkey_selection.pack(anchor="w", pady=6)
+        self._ui_button(box, text="保存快捷键", command=self._save_task_hotkeys).pack(anchor="w")
+
+    def _save_task_hotkeys(self):
+        labels = tuple(field.get().strip() for field in self._task_hotkey_fields)
+        try:
+            bindings = tuple(map(parse_task_hotkey, labels))
+            if len(set(bindings)) != len(bindings):
+                raise ValueError("三个快捷键不能使用同一组合。")
+            target = self._task_hotkey_choices.get(self._task_hotkey_selection.get())
+            if target is None:
+                raise ValueError("请在下拉框中选择要运行的快捷任务。")
             try:
-                self._hotkey_thread_id = int(ctypes.windll.kernel32.GetCurrentThreadId())
-                self._hotkey_registered = bool(ctypes.windll.user32.RegisterHotKey(
-                    None, STOP_HOTKEY_ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_S))
-            except Exception:
-                self._hotkey_registered = False
-            finally:
-                self._hotkey_ready.set()
+                settings = json.loads(APP_SETTINGS_CONFIG.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                settings = {}
+            if not isinstance(settings, dict):
+                settings = {}
+            settings.update(task_hotkeys=labels, task_hotkey_target=target)
+            APP_SETTINGS_CONFIG.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
+        except (OSError, ValueError) as error:
+            messagebox.showerror("全局快捷键", str(error), parent=self.root)
+            return
+        self._task_hotkey_target = target
+        self._task_hotkey_labels = labels
+        self._task_hotkey_bindings = bindings
+        self._log("已保存全局快捷键。")
+
+    def _start_stop_hotkey(self) -> None:
+        self._hotkey_listener_active = True
+
+        def listen():
+            user32 = ctypes.windll.user32
+            self._hotkey_thread_id = int(ctypes.windll.kernel32.GetCurrentThreadId())
+            bindings = ()
+            registered = set()
             was_down = False
             message = wintypes.MSG()
             try:
                 while not self._hotkey_shutdown.is_set():
-                    trigger = False
-                    if self._hotkey_registered:
-                        while ctypes.windll.user32.PeekMessageW(ctypes.byref(message), None, 0, 0, 1):
-                            if message.message == WM_QUIT:
-                                return
-                            trigger |= message.message == WM_HOTKEY and message.wParam == STOP_HOTKEY_ID
-                    down = self._stop_hotkey_is_down()
-                    # One physical press may arrive by both APIs; consume it once.
-                    if (trigger or (down and not was_down)) and not was_down:
-                        self._publish_hotkey_press()
-                    was_down = down
+                    if bindings != self._task_hotkey_bindings:
+                        for index in registered:
+                            user32.UnregisterHotKey(None, STOP_HOTKEY_ID + index)
+                        while user32.PeekMessageW(ctypes.byref(message), None, WM_HOTKEY, WM_HOTKEY, 1):
+                            pass
+                        bindings = self._task_hotkey_bindings
+                        registered = {
+                            index for index, (mods, key) in enumerate(bindings)
+                            if user32.RegisterHotKey(None, STOP_HOTKEY_ID + index, mods | MOD_NOREPEAT, key)
+                        }
+                        self._hotkey_registered = 0 in registered
+                        if len(registered) != len(bindings):
+                            self._task_hotkey_events.put(("conflict", tuple(sorted(set(range(3)) - registered))))
+                        self._hotkey_ready.set()
+                        was_down = self._stop_hotkey_is_down()
+                    while user32.PeekMessageW(ctypes.byref(message), None, 0, 0, 1):
+                        if message.message == WM_QUIT:
+                            return
+                        index = message.wParam - STOP_HOTKEY_ID
+                        if message.message == WM_HOTKEY and index in registered:
+                            if index == 0:
+                                self._publish_hotkey_press()
+                            else:
+                                self._task_hotkey_events.put(("task", index))
+                    if 0 not in registered:
+                        down = self._stop_hotkey_is_down()
+                        if down and not was_down:
+                            self._publish_hotkey_press()
+                        was_down = down
                     self._hotkey_shutdown.wait(.015)
             finally:
                 self._hotkey_listener_active = False
-                if self._hotkey_registered:
-                    ctypes.windll.user32.UnregisterHotKey(None, STOP_HOTKEY_ID)
+                for index in registered:
+                    user32.UnregisterHotKey(None, STOP_HOTKEY_ID + index)
+
         threading.Thread(target=listen, name='wwbs-task-hotkey', daemon=True).start()
         self._hotkey_poll_job = self.root.after(25, self._poll_stop_hotkey)
 
-    def _handle_local_stop_hotkey(self, _event=None):
-        if not self._hotkey_registered and not getattr(self, '_hotkey_listener_active', False):
-            self._stop_from_hotkey()
-        return "break"
+    def _run_task_hotkey(self, index):
+        if self.worker is not None and self.worker.is_alive():
+            return
+        modal = getattr(self, "_settings_import_window", None)
+        if getattr(self, "_update_installing", False) or (modal is not None and modal.winfo_exists()):
+            return
+        key = "tower" if index == 2 else self._task_hotkey_target
+        task = self._quick_task_commands.get(key)
+        if task:
+            task[1]()
 
     def _poll_stop_hotkey(self) -> None:
         self._hotkey_poll_job = None
         if self._hotkey_ready.is_set() and not self._hotkey_status_reported:
             self._hotkey_status_reported = True
             if self._hotkey_registered:
-                self._log(f"全局快捷键已启用：{STOP_HOTKEY_LABEL}（运行时停止，空闲时重跑上次任务）")
+                self._log(f"全局快捷键已启用：{self._task_hotkey_labels[0]}（运行时停止，空闲时重跑上次任务）")
             else:
-                self._log(f"全局快捷键注册失败；{STOP_HOTKEY_LABEL} 仍可在程序窗口内使用。")
+                self._log("停止快捷键注册失败，已启用按键检测。")
         registered_trigger = self._hotkey_triggered.is_set()
         if registered_trigger:
             self._hotkey_triggered.clear()
@@ -5626,6 +5727,15 @@ class App:
         self._hotkey_was_down = key_down
         if registered_trigger or async_trigger:
             self._stop_from_hotkey()
+        events = getattr(self, "_task_hotkey_events", None)
+        if events is not None:
+            while not events.empty():
+                action, value = events.get_nowait()
+                if action == "task":
+                    self._run_task_hotkey(value)
+                else:
+                    labels = "、".join(self._task_hotkey_labels[index] for index in value)
+                    self._log(f"以下快捷键注册失败，可能已被其他应用占用：{labels}")
         if self.root.winfo_exists():
             self._hotkey_poll_job = self.root.after(25, self._poll_stop_hotkey)
 
@@ -5664,13 +5774,14 @@ class App:
         self._log('快捷键重新运行上次任务：'+'、'.join(task.name for task in tasks))
         self._start_worker(tasks)
 
-    @staticmethod
-    def _stop_hotkey_is_down() -> bool:
-        """Fallback polling when RegisterHotKey is unavailable or loses a message."""
+    def _stop_hotkey_is_down(self) -> bool:
         try:
             get_key = ctypes.windll.user32.GetAsyncKeyState
-            return all(get_key(key) & 0x8000 for key in (VK_CONTROL, VK_ALT, VK_S))
-        except Exception:
+            mask, key = self._task_hotkey_bindings[0]
+            modifiers = sum(bit for bit, vk in HOTKEY_MODIFIERS.values()
+                            if get_key(vk) & 0x8000 or (vk == 0x5B and get_key(0x5C) & 0x8000))
+            return modifiers == mask and bool(get_key(key) & 0x8000)
+        except (AttributeError, OSError):
             return False
 
     def _show_about(self) -> None:
@@ -5792,6 +5903,8 @@ class App:
     @staticmethod
     def _release_build(release: dict) -> int:
         match = re.search(r'<!--\s*WWBS_BUILD:\s*(\d{1,6})\s*-->', str(release.get('body', '')))
+        if not match:
+            match = re.search(r'-build(\d{1,6})$', str(release.get('tag_name', '')), re.I)
         return int(match[1]) if match else 1
 
     @classmethod
@@ -6773,9 +6886,9 @@ class App:
 
     def _start_tower_challenge(self) -> None:
         if self.target_mode.get() != "client":
-            messagebox.showerror("模式不支持", "深塔挑战目前只支持 PC 客户端窗口。", parent=self.root)
+            messagebox.showerror("模式不支持", "自动战斗目前只支持 PC 客户端窗口。", parent=self.root)
             return
-        task = WeeklyTask(name="深塔挑战", enabled=True, weekday="any", template_group="tower",
+        task = WeeklyTask(name="自动战斗", enabled=True, weekday="any", template_group="tower",
                           description="从塔内光球前或已有怪物的画面开始，按分配的排轴战斗至挑战成功，保持结算界面。",
                           steps=[Step(action="tower_challenge", label="识别光球或怪物并挑战", timeout=1200)])
         self.max_cycles = None
@@ -7029,6 +7142,7 @@ class App:
 
     def _run_tasks(self, tasks: list[WeeklyTask]) -> None:
         job_event = self.stop_event
+        finish_feedback = None
         self._log(f"WWBS {APP_VERSION} 开始执行；周常使用1.5.0原版流程。")
         target = "PC 客户端窗口" if self.target_mode.get() == "client" else "模拟器 / ADB"
         self._log("预演模式：会识别模板，但不会点击。" if self.dry_run.get() else f"真实执行模式：将操作 {target}。")
@@ -7083,16 +7197,15 @@ class App:
                     break
             self._log("执行结束。")
             if runner.weekly_rewards_pending:
-                self.root.after(0, lambda: self._pet_feedback("review", "周常已达上限，宝箱请再检查一下；本次不会自动关机。", 6500))
+                finish_feedback = lambda: self._pet_feedback("review", "周常已达上限，宝箱请再检查一下；本次不会自动关机。", 6500)
             elif self._manual_stop_requested:
                 self._log("任务由用户手动停止，不会触发自动关机。")
             else:
-                self.root.after(0, lambda: self._handle_successful_task_completion() if self.stop_event is job_event else None)
+                finish_feedback = self._handle_successful_task_completion
         except TaskNeedsReview as exc:
             text = str(exc)
             self._log('任务未完成，已停止输入：'+text)
-            self.root.after(0, lambda message=text: self._pet_feedback('review', message, 12000)
-                            if self.stop_event is job_event else None)
+            finish_feedback = lambda message=text: self._pet_feedback('review', message, 12000)
         except Exception as exc:
             if self._manual_stop_requested and self.stop_event.is_set():
                 self._log('任务已手动停止，后台操作已退出。')
@@ -7103,15 +7216,23 @@ class App:
                 weekly = getattr(active, '_weekly_runtime', None)
                 self._last_weekly_template = getattr(weekly, '_failed_template', None)
                 self._preserve_failure_preview(locals().get('controller'))
-                self.root.after(0, lambda text=error_text: self._handle_task_failure(text))
+                finish_feedback = lambda text=error_text: self._handle_task_failure(text)
         finally:
             job_event.set()
             self._active_runner = None
             self._active_controller = None
             self.max_cycles = None
-            self.root.after(0, lambda: self._set_pet_working(False) if self.stop_event is job_event else None)
-            if any(step.action == "story_skip" for task in tasks for step in task.steps):
-                self.root.after(0, lambda: self.story_skip_enabled.set(False) if self.stop_event is job_event else None)
+
+            def finish_ui():
+                if self.stop_event is not job_event:
+                    return
+                self._set_pet_working(False)
+                if any(step.action == "story_skip" for task in tasks for step in task.steps):
+                    self.story_skip_enabled.set(False)
+                if finish_feedback is not None:
+                    finish_feedback()
+
+            self.root.after(0, finish_ui)
 
     def _handle_successful_task_completion(self) -> None:
         self._pet_feedback("review", self._event_line("task_complete"))

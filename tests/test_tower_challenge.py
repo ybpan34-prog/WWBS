@@ -245,7 +245,7 @@ class TowerUiTests(unittest.TestCase):
             ui._start_worker = Mock()
             ui._start_tower_challenge()
             task = ui._start_worker.call_args.args[0][0]
-            self.assertEqual(task.name, '深塔挑战')
+            self.assertEqual(task.name, '自动战斗')
             self.assertEqual(task.template_group, 'tower')
             self.assertEqual(task.steps[0].action, 'tower_challenge')
             self.assertFalse(ui.dry_run.get())

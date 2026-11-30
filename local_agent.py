@@ -21,7 +21,6 @@ from sillytavern_bridge import SillyTavernBridge
 ALLOWED_TOOLS = {
     "run_daily",
     "run_weekly_rewards",
-    "run_weekly_astrite",
     "run_4c_10",
     "run_4c_30",
     "stop_task",
@@ -38,7 +37,6 @@ TASK_REPLIES: dict[str, dict[str, str]] = {
     "达妮娅": {
         "run_daily": "日常，对吧……交给我。活跃度和奖励都会处理好，你先把红茶放稳。",
         "run_weekly_rewards": "周常奖励就交给我吧。嗯……偶尔认真工作一下也不是不行。",
-        "run_weekly_astrite": "目标是周常星声，我记住了。该拿的部分不会漏掉。",
         "run_4c_10": "十次4C刷取，对吧。路线确认好就开始……别在旁边添乱哦。",
         "run_4c_30": "三十次4C刷取，还真会使唤人……知道了，我会做完。",
         "stop_task": "知道了。既然你开口了……那就先停下来吧。",
@@ -47,7 +45,6 @@ TASK_REPLIES: dict[str, dict[str, str]] = {
     "爱弥斯": {
         "run_daily": "好呀，今天的日常交给我！活跃度和奖励都会好好处理，等我的好消息吧。",
         "run_weekly_rewards": "周常奖励出发！这次也让我证明自己很可靠吧。",
-        "run_weekly_astrite": "收到，目标是周常星声！该走的流程我会认真完成。",
         "run_4c_10": "十次4C刷取，我准备好啦。一起把它顺利拿下吧！",
         "run_4c_30": "三十次4C刷取，任务不少呢。不过放心，我会坚持到最后的！",
         "stop_task": "好，已经停下来了。没关系，我们调整好再继续。",
@@ -56,7 +53,6 @@ TASK_REPLIES: dict[str, dict[str, str]] = {
     "景燃": {
         "run_daily": "行，今天的日常我来处理。活跃度、奖励，一样都不会落。",
         "run_weekly_rewards": "周常奖励是吧，路线给我。先把正事办完，再聊路上的怪谈。",
-        "run_weekly_astrite": "目标是周常星声，明白。灯点上了，走吧。",
         "run_4c_10": "十次4C刷取。行，看看这一趟能碰上什么。",
         "run_4c_30": "三十次4C刷取？活儿不少。得了，交给我。",
         "stop_task": "知道了，先停。路线还在，想继续时再走。",
@@ -65,7 +61,6 @@ TASK_REPLIES: dict[str, dict[str, str]] = {
     "卡提希娅": {
         "run_daily": "好，今天的日常就交给我吧！我会把活跃度奖励和该做的事情一起处理好。",
         "run_weekly_rewards": "新的周常冒险开始啦。奖励就交给我吧！",
-        "run_weekly_astrite": "收到。这次的目标是周常星声，我会把该走的路走完。",
         "run_4c_10": "好，目标是十次4C刷取。确认路线后就出发！",
         "run_4c_30": "好，目标是三十次4C刷取。确认路线后就出发！",
         "stop_task": "好，先停在这里。剩下的事情不会跑掉。",
@@ -298,7 +293,7 @@ def direct_command(message: str, character_name: str = "卡提希娅") -> AgentR
         tool = f"run_4c_{cycles}"
         return AgentReply(_task_reply(character_name, tool), tool)
     if "周常" in text and "星声" in text:
-        return AgentReply(_task_reply(character_name, "run_weekly_astrite"), "run_weekly_astrite")
+        return AgentReply("「周常拿满星声」已移除。")
     if "周常" in text:
         return AgentReply(_task_reply(character_name, "run_weekly_rewards"), "run_weekly_rewards")
     if "日常" in text:

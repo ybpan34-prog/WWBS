@@ -2,10 +2,31 @@ import threading
 import unittest
 from unittest.mock import Mock
 
-from app import App
+from app import App, parse_task_hotkey
 
 
 class StopHotkeyTests(unittest.TestCase):
+    def test_configurable_bindings_accept_reordered_modifiers(self):
+        self.assertEqual(parse_task_hotkey("Alt + Ctrl + s"), parse_task_hotkey("Ctrl + Alt + S"))
+        self.assertEqual(parse_task_hotkey("F8"), (0, 0x77))
+        with self.assertRaises(ValueError):
+            parse_task_hotkey("Ctrl + Ctrl + S")
+
+    def test_quick_task_and_auto_battle_dispatch_without_interrupting_a_run(self):
+        application = App.__new__(App)
+        daily, battle = Mock(), Mock()
+        application.worker = None
+        application._task_hotkey_target = "daily"
+        application._quick_task_commands = {"daily": ("一键日常", daily), "tower": ("自动战斗", battle)}
+        application._run_task_hotkey(1)
+        application._run_task_hotkey(2)
+        application.worker = Mock()
+        application.worker.is_alive.return_value = True
+        application._run_task_hotkey(1)
+        application._run_task_hotkey(2)
+        daily.assert_called_once_with()
+        battle.assert_called_once_with()
+
     def test_async_key_polling_stops_once_per_key_press(self):
         application = App.__new__(App)
         application.root = Mock()

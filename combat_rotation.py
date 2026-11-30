@@ -40,7 +40,7 @@ DEFAULT_VALUES = {
     "execute": (1, 0), "dodge": (1, 0), "skill_count": (1, 0), "ultimate_count": (1, 0),
     "switch_1": (1, 0), "switch_2": (1, 0), "switch_3": (1, 0),
 }
-COMBAT_MODES = {"combat_4c": "4C 刷取", "daily": "一键日常", "tower": "深塔挑战", "forgery": "凝素领域"}
+COMBAT_MODES = {"combat_4c": "4C 刷取", "daily": "一键日常", "tower": "自动战斗", "forgery": "凝素领域"}
 SLOT_NAMES = {1: "一号位", 2: "二号位", 3: "三号位"}
 MAX_PRESET_NAME = 64
 PERIODIC_ACTIONS = frozenset({"skill", "ultimate", "echo"})
@@ -297,6 +297,8 @@ def active_modules(store: dict, mode: str | None = None) -> list[dict]:
 class RotationClock:
     """Ordered visits with recurring timed casts; idle never overlaps actions."""
 
+    MODULE_GAP = .3
+
     def __init__(self, modules, started, attack_interval=0.15, slot_times=None, background_idle=False,
                  slot_order=None):
         self.modules = deepcopy(modules)
@@ -310,7 +312,9 @@ class RotationClock:
             raise ValueError("角色顺序须包含一、二、三号位各一次")
         targets = {SWITCH_ACTIONS[m["kind"]] for m in modules if m["kind"] in SWITCH_ACTIONS}
         self.slots = [slot for slot in order if self.columns[slot] or slot in targets]
-        self.times = slot_times or {str(slot): 5 for slot in SLOT_NAMES}
+        self.times = {str(slot): 5 for slot in SLOT_NAMES}
+        if slot_times is not None:
+            self.times.update(slot_times)
         self.slot = next(slot for slot in self.slots if self.columns[slot])
         self.slot_index = self.slots.index(self.slot)
         self.visit_deadline = started + float(self.times[str(self.slot)])
@@ -324,6 +328,8 @@ class RotationClock:
         self.idle_count = 0
         self.background_idle = background_idle
         self.cast_ready_at = started
+        self.module_ready_at = started
+        self.in_ordered_pass = True
 
     def _next_slot(self, now):
         for distance in range(1, len(self.slots)+1):
@@ -342,6 +348,7 @@ class RotationClock:
         self.idle_count = 0
         self.next_attack = now
         self.cast_ready_at = now
+        self.in_ordered_pass = True
 
     def switch_to(self, slot, now):
         if slot != self.slot:
@@ -351,6 +358,24 @@ class RotationClock:
     def defer_cast_followup(self, now, delay):
         """Keep input cadence without blocking clicks or screenshot decisions."""
         self.cast_ready_at = min(self.visit_deadline, now+max(0, delay))
+
+    def finish_module_action(self, item, now):
+        if item["kind"] == "idle_attack":
+            return
+        if self.active and self.active[0] is item:
+            _, deadline = self.active
+            if item["kind"] in {"wait", "attack_seconds"}:
+                if item["kind"] == "attack_seconds" and self.module_ready_at > deadline:
+                    self.module_ready_at = max(self.module_ready_at, now + self.MODULE_GAP)
+                    return
+                now = max(now, deadline)
+            elif self.remaining > 0:
+                return
+        self.module_ready_at = now + self.MODULE_GAP
+        # The new spacing should not eat the time allotted to the first pass.
+        # Recurring casts still respect the configured visit deadline.
+        if self.in_ordered_pass:
+            self.visit_deadline += self.MODULE_GAP
 
     def has_following_wait(self, now):
         if self.active and self.active[0]['kind'] in COUNTED_CASTS and self.remaining > 0:
@@ -366,6 +391,12 @@ class RotationClock:
         self.visit_deadline = now + float(self.times[str(self.slot)])
 
     def next_action(self, now):
+        if now < self.module_ready_at:
+            active = self.active
+            if not active or active[0]["kind"] != "attack_seconds":
+                return None
+            if now >= active[1] or now >= self.visit_deadline:
+                return None
         if now >= self.visit_deadline:
             # A timed-out action must not bypass the visit's explicit destination.
             for item in self.columns[self.slot]:
@@ -430,6 +461,7 @@ class RotationClock:
             return {"kind": kind, "module": item}
         # Finite actions execute once per visit. Once that ordered pass ends,
         # keep checking timed casts in card order for the rest of the visit.
+        self.in_ordered_pass = False
         for item in column:
             if (item["kind"] in PERIODIC_ACTIONS
                     and now - self.last_run[item["id"]] >= float(item["interval"])):
@@ -546,7 +578,7 @@ class IdleAttackWorker:
         self.thread = threading.Thread(target=self._run, name="wwbs-idle-attack", daemon=True)
         self.thread.start()
 
-    def arm(self, module, deadline):
+    def arm(self, module, deadline, *, not_before=0.0):
         with self.condition:
             if self.closed or self.stop_event.is_set():
                 return
@@ -555,7 +587,7 @@ class IdleAttackWorker:
                 self.identity = identity
                 self.count = 0
             if self.state is None:
-                self.next_click = time.monotonic()
+                self.next_click = max(time.monotonic(), not_before)
             self.state = (int(module["value"]), deadline)
             self.pause_event.clear()
             self.condition.notify_all()

@@ -173,7 +173,8 @@ class BetaUiTests(unittest.TestCase):
                     return None
                 weekly_card = card_with_title(instance.start_tab, "周常拿满奖励")
                 self.assertIsNotNone(weekly_card)
-                self.assertEqual(len(instance._start_action_cards), 9)
+                self.assertEqual(len(instance._start_action_cards), 8)
+                self.assertNotIn("周常拿满星声", instance._task_hotkey_choices)
                 self.assertIn('lahai_blocks', instance._start_action_cards)
                 self.assertIn('second_solaris', instance._start_action_cards)
                 self.assertNotIn('match3', instance._start_action_cards)
@@ -190,12 +191,12 @@ class BetaUiTests(unittest.TestCase):
                 self.assertTrue(any(getattr(child, "_is_rounded_picker", False)
                                     for row in daily_card.winfo_children() for child in row.winfo_children()))
                 self.assertEqual(
-                    instance._normalize_start_action_order(["daily", "daily", "unknown"]),
-                    ["daily", "weekly_rewards", "weekly_astrite", "combat_4c_custom", "boss_challenge", "forgery", "tower",
+                    instance._normalize_start_action_order(["daily", "daily", "unknown", "weekly_astrite"]),
+                    ["daily", "weekly_rewards", "combat_4c_custom", "boss_challenge", "forgery", "tower",
                      "lahai_blocks", "second_solaris"],
                 )
-                second = instance._start_action_cards["weekly_astrite"]
-                third = instance._start_action_cards["daily"]
+                second = instance._start_action_cards["daily"]
+                third = instance._start_action_cards["combat_4c_custom"]
                 with patch.object(instance, "_repack_start_action_cards"), \
                      patch.object(second, "winfo_rooty", return_value=70), \
                      patch.object(second, "winfo_height", return_value=70), \
@@ -203,7 +204,7 @@ class BetaUiTests(unittest.TestCase):
                      patch.object(third, "winfo_height", return_value=70):
                     instance._move_start_action_card("weekly_rewards", 150)
                 self.assertEqual(instance._start_action_order[:3],
-                                 ["weekly_astrite", "weekly_rewards", "daily"])
+                                 ["daily", "weekly_rewards", "combat_4c_custom"])
                 with patch.object(app, "UI_CONFIG", Path(tmp) / "ui-settings.json"):
                     instance._save_start_action_order()
                     self.assertEqual(instance._load_start_action_order(), instance._start_action_order)

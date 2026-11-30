@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import queue
+from threading import Event
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -66,6 +67,27 @@ class RuntimeDiagnosisTests(unittest.TestCase):
         app._event_line.assert_called_once()
         self.assertEqual(app._event_line.call_args.args[0], "diagnose_error")
         app._pet_feedback.assert_called_once()
+
+    def test_worker_restores_pet_before_reporting_failure(self):
+        app = self._app([])
+        app.stop_event = Event()
+        app.target_mode = Mock()
+        app.dry_run = Mock()
+        app._make_controller = Mock(side_effect=RuntimeError("测试错误"))
+        app._manual_stop_requested = False
+        app._preserve_failure_preview = Mock()
+        app.root = Mock()
+        callbacks = Mock()
+        app._set_pet_working = callbacks.restore_pet
+        app._handle_task_failure = callbacks.report_error
+
+        app._run_tasks([])
+        self.assertTrue(app.stop_event.is_set())
+        callbacks.assert_not_called()
+        app.root.after.call_args.args[1]()
+        self.assertEqual([entry[0] for entry in callbacks.mock_calls], ["restore_pet", "report_error"])
+        callbacks.restore_pet.assert_called_once_with(False)
+        callbacks.report_error.assert_called_once_with("测试错误")
 
     def test_reported_weekly_failure_points_to_screenshot_without_assuming_display_settings(self):
         detail = App._friendly_runtime_error('周常模板流程无法继续：本次 menu4.png')

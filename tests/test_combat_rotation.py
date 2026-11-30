@@ -67,7 +67,7 @@ class RotationTests(unittest.TestCase):
                 clock = RotationClock(modules, 0, slot_times=store['presets'][0]['slot_times'],
                                       background_idle=True)
                 with patch.object(app.time, 'monotonic', side_effect=lambda: tick[0]):
-                    while tick[0] < 35:
+                    while tick[0] < 50:
                         action = clock.next_action(tick[0])
                         runner._run_rotation_action(action, clock, 'E', 'R', threading.Event(),
                                                     threading.Lock(), daily=mode == 'daily')
@@ -78,8 +78,7 @@ class RotationTests(unittest.TestCase):
                 self.assertEqual([key for _, key in healing],
                                  ['E', 'SPACE', 'click', 'click', 'click',
                                   'SPACE', 'click', 'click', 'click', 'Q'])
-                # The supplied axis limits this visit to four seconds; it may
-                # leave during the final 0.8-second wait after Q.
+                # The final wait still separates the echo from the next visit.
                 self.assertGreaterEqual(inputs[returned][0] - healing[-1][0], .6)
 
     def test_loading_old_default_adds_healing_but_preserves_customizations(self):
@@ -298,7 +297,8 @@ class RotationTests(unittest.TestCase):
                 self.assertTrue(runner._run_rotation_action(action, clock, 'E', 'R', enabled, lock))
         controller.hold_left_button.assert_called_once_with(3250)
         self.assertEqual(controller.press_key.call_args_list, [call('2', 65), call('1', 65)])
-        self.assertEqual(clock.next_action(103.4)['module'], first)
+        self.assertIsNone(clock.next_action(103.4))
+        self.assertEqual(clock.next_action(103.66)['module'], first)
 
     def test_each_battle_uses_its_mode_and_station_times(self):
         controller = Mock()
@@ -819,7 +819,7 @@ class RotationTests(unittest.TestCase):
                     calls[0] += 1
                     if calls[0] == (1 if mode == 'daily' else 2):
                         capture_span.append(time.monotonic())
-                        time.sleep(1.2 if mode == 'daily' else .45)
+                        time.sleep(1.4)
                         capture_span.append(time.monotonic())
                         runner.stop_event.set()
                     return True
@@ -903,9 +903,26 @@ class RotationTests(unittest.TestCase):
         with patch.object(app.time, 'monotonic', return_value=.1):
             runner._run_rotation_action(action, clock, 'E', 'R', threading.Event(), threading.Lock())
         runner._sleep_interruptible.assert_not_called()
-        self.assertEqual(clock.next_action(.2)['kind'], 'wait')
-        self.assertIsNone(clock.next_action(.5))
-        self.assertEqual(clock.next_action(1.01)['kind'], 'left_click')
+        self.assertIsNone(clock.next_action(.2))
+        with patch.object(app.time, 'monotonic', return_value=.41):
+            action = clock.next_action(.41)
+            self.assertEqual(action['kind'], 'wait')
+            runner._run_rotation_action(action, clock, 'E', 'R', threading.Event(), threading.Lock())
+        self.assertIsNone(clock.next_action(1.4))
+        self.assertEqual(clock.next_action(1.52)['kind'], 'left_click')
+
+    def test_skill_to_ultimate_has_default_gap_without_a_wait_card(self):
+        skill, ultimate = new_module('skill', 1), new_module('ultimate', 1)
+        clock = self.clock([skill, ultimate])
+        runner = app.TaskRunner(Mock(), lambda _: None)
+        runner._sleep_interruptible = Mock()
+        clock.next_action(0)
+        skill_action = clock.next_action(.1)
+        self.assertEqual(skill_action['kind'], 'skill')
+        with patch.object(app.time, 'monotonic', return_value=.2):
+            runner._run_rotation_action(skill_action, clock, 'E', 'R', threading.Event(), threading.Lock())
+        self.assertIsNone(clock.next_action(.49))
+        self.assertEqual(clock.next_action(.50)['kind'], 'ultimate')
 
     def test_beta7_default_upgrade_preserves_ids_but_custom_waits_are_untouched(self):
         with tempfile.TemporaryDirectory() as tmp:

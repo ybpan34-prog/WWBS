@@ -116,7 +116,7 @@ class DailyRoutineTests(unittest.TestCase):
     def test_pet_menu_exposes_daily_weekly_and_new_4c_cycle_commands(self):
         labels = dict(DesktopPet.COMMAND_LABELS)
         self.assertEqual(labels["周常拿满奖励"], "run_rewards")
-        self.assertEqual(labels["周常拿满星声"], "run_astrite")
+        self.assertNotIn("周常拿满星声", labels)
         self.assertEqual(labels["一键日常（2轮双倍）"], "run_daily")
         self.assertNotIn("4C刷取（10次）", labels)
         self.assertEqual(labels["4C刷取（自定义次数）"], "run_4c_custom")

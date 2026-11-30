@@ -386,7 +386,7 @@ class Combat4CTask:
         idle_worker = getattr(self, "_rotation_idle_worker", None)
         if kind == "idle_attack":
             if idle_worker is not None and self._rotation_slot == item.get("slot", 1):
-                idle_worker.arm(item, rotation.visit_deadline)
+                idle_worker.arm(item, rotation.visit_deadline, not_before=rotation.module_ready_at)
             return not self.stop_event.is_set()
         if idle_worker is not None:
             idle_worker.pause()
@@ -399,6 +399,7 @@ class Combat4CTask:
                 self.controller.press_key(str(target), 65)
                 self._rotation_slot = target
             rotation.switch_to(target, time.monotonic())
+            rotation.finish_module_action(item, time.monotonic())
             return not self.stop_event.is_set()
         slot = item.get("slot", 1)
         if daily:
@@ -419,6 +420,7 @@ class Combat4CTask:
             rotation.start_visit(time.monotonic())
             return True
         if kind == "wait":
+            rotation.finish_module_action(item, time.monotonic())
             return True
         if time.monotonic() >= rotation.visit_deadline:
             return True
@@ -468,13 +470,14 @@ class Combat4CTask:
                 # scheduler so idle clicks and ending checks remain responsive.
                 delay = {'skill': .2, 'ultimate': .8, 'echo': self.ECHO_ACTION_SETTLE_DELAY}[kind]
                 rotation.defer_cast_followup(time.monotonic(), delay)
-                idle_worker.arm(idle_module, rotation.visit_deadline)
+                idle_worker.arm(idle_module, rotation.visit_deadline, not_before=time.monotonic()+rotation.MODULE_GAP)
         elif kind == "approach":
             duration = min(float(item["value"]), max(0, rotation.visit_deadline - time.monotonic()))
             if callable(getattr(type(self.controller), 'press_keys_cancelable', None)):
                 self.controller.press_keys_cancelable(("W",), max(1, round(duration*1000)), self._combat_input_cancel)
             else:
                 self.controller.press_keys(("W",), max(1, round(duration * 1000)))
+        rotation.finish_module_action(item, time.monotonic())
         return not self.stop_event.is_set()
 
     def _perform_4c_main_attack(self) -> None:
