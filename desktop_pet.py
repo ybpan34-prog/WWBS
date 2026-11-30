@@ -443,7 +443,7 @@ class DesktopPet:
         self.state_cycles = 0
 
     def say(self, text: str, duration: int = 3200):
-        if not self.visible:
+        if not self.visible or self.working:
             return
         if self._bubble_job:
             try:
@@ -810,7 +810,7 @@ class DesktopPet:
                 self.play("idle")
 
     def set_working(self, working: bool) -> None:
-        """Temporarily pause autonomous movement while an automation task runs."""
+        """Hide the pet during task execution without changing its visibility setting."""
         if self.working == working:
             return
         self.working = working
@@ -819,7 +819,10 @@ class DesktopPet:
             self._cancel_roam()
             self._cancel_move()
             self._cancel_auto_jump()
+            self._hide_bubble()
+            self.window.withdraw()
         elif self.visible:
+            self.window.deiconify()
             if self.roaming and not self.dragging:
                 self._schedule_roam(3500)
             self._schedule_auto_jump()
@@ -879,7 +882,8 @@ class DesktopPet:
         if self.visible:
             return
         self.visible = True
-        self.window.deiconify()
+        if not self.working:
+            self.window.deiconify()
         self.frame_index = 0
         self._animate()
         if not self.working:

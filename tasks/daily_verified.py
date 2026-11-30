@@ -94,18 +94,33 @@ class VerifiedDailyNavigation(Daily154Navigation):
 
     def _open_terminal_destination(self, label, x_ratio=None, y_ratio=None, *, require_transition=False):
         radio_exit_attempts = 0
-        def ready(path):
-            return self._panel(path, label) and (label != '索拉指南' or (
-                not self._panel(path, '先约电台') and self._radio_obtained_confirmation(path) is None))
+        point = confirmation = None
+        radio_open = False
 
-        def action(path):
-            nonlocal radio_exit_attempts
+        def ready(path):
+            nonlocal point, confirmation, radio_open
+            # The terminal icon anchors the entry. Check it before classifying
+            # the radio, whose icons can also match on a different menu.
+            point = terminal_target(path, ROOT/'templates/daily', label)
+            confirmation = None
+            radio_open = False
+            if point is not None:
+                return False
             if label == '索拉指南':
                 confirmation = self._radio_obtained_confirmation(path)
                 if confirmation is not None:
-                    return self._tap(confirmation.center)
-            if label == '索拉指南' and self._panel(path, '先约电台'):
-                # Esc also works when the radio close icon is obscured or fails to match.
+                    return False
+                radio_open = self._panel(path, '先约电台')
+                return not radio_open and self._panel(path, label)
+            return self._panel(path, label)
+
+        def action(path):
+            nonlocal radio_exit_attempts
+            if point is not None:
+                return self._tap(point)
+            if confirmation is not None:
+                return self._tap(confirmation.center)
+            if radio_open:
                 use_close_button = radio_exit_attempts % 2 == 1
                 radio_exit_attempts += 1
                 if use_close_button and self._tap_page_close(path):
@@ -114,15 +129,13 @@ class VerifiedDailyNavigation(Daily154Navigation):
                     self.controller.press_key('ESC', 70)
                     return True
                 return False
-            point = terminal_target(path, ROOT/'templates/daily', label)
-            if point is not None:
-                return self._tap(point)
             if self._world(path) and not self.stop_event.is_set():
                 self.controller.press_key('ESC', 70)
                 return True
-            return self._tap_page_close(path)
+            return False
+
         return self._checks.transition('进入'+label, ready, action,
-                                       timeout=22, max_actions=6)
+                                       timeout=40 if label == '索拉指南' else 22, max_actions=6)
 
     def _tap_page_close(self, path):
         if self._panel(path, '先约电台'):
