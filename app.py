@@ -110,8 +110,8 @@ DEFAULT_CONFIG = USER_SETTINGS_DIR / "weekly_tasks.json"
 TEMPLATES_DIR = APP_DIR / "templates"
 DEFAULT_GROUP_KEY = "default"
 APP_ICON = APP_DIR / "wwbs.ico"
-APP_VERSION = "1.6.4"
-APP_BUILD = 14
+APP_VERSION = "1.6.5"
+APP_BUILD = 1
 COMBAT_PRESETS_CONFIG = (Path(sys.executable).resolve().parent
                          if getattr(sys, "frozen", False) else APP_DIR) / "combat-presets.json"
 RUN_NOTICE_DIR = APP_DIR / "assets" / "run-notice"
@@ -205,6 +205,7 @@ UPDATE_NOTICE = """v1.3.5 更新内容
 2. 请将游戏窗口调整为 1920*1080p 或等比例缩放。
 3. 请先完成周本的新手教程，并将速度调整至 MAX。"""
 UPDATE_HISTORY = [
+    ('v1.6.5', '新增第二索拉：未名之梦快捷任务，推进学年并领取限时奖励。'),
     ('v1.6.4', (APP_DIR / 'release-notes-v1.6.4-summary.md').read_text(encoding='utf-8').strip()),
     ('v1.6.4beta', 'WWBS 1.6.4 beta\n一键日常战后依次检查领取窗口、跟随箭头、寻找光球。\n每次向光球移动0.75秒，置信度相对下降超过30%时停步向身后找。'),
     ('v1.6.3', 'WWBS 1.6.3 正式版\n无音区选行自动滚动露出按钮，重开后直接接战。\n4C 自定义刷取支持副本与大世界，新增凝素领域刷取和剧情跳过对话。'),
@@ -2720,7 +2721,7 @@ class App:
     @staticmethod
     def _normalize_start_action_order(saved) -> list[str]:
         defaults = ["weekly_rewards", "weekly_astrite", "daily", "combat_4c_custom", "boss_challenge", "forgery", "tower",
-                    "lahai_blocks"]
+                    "lahai_blocks", "second_solaris"]
         if not isinstance(saved, list):
             return defaults
         ordered = []
@@ -3254,6 +3255,10 @@ class App:
         self._make_start_action_card(
             action_list, "lahai_blocks", "拉海洛方块·逆转",
             "从活动页开始，完成七关的简单和困难", self._start_lahai_blocks, "",
+        )
+        self._make_start_action_card(
+            action_list, "second_solaris", "第二索拉：未名之梦",
+            "从学院活动页或已有存档继续，推进学年并领取限时奖励", self._start_second_solaris, "",
         )
         self._repack_start_action_cards()
         Label(left, text="提示：将鼠标放在无音区或键位上滚动滚轮，可快速切换选项。",
@@ -5207,6 +5212,8 @@ class App:
         self._pet_feedback("failed", self._event_line("diagnose_error", detail=detail), 5200)
         if self._task_with_action(getattr(self, "_last_started_tasks", ()), "lahai_blocks"):
             self._log(f"拉海洛方块任务停止，正在检查活动画面：{detail}")
+        elif self._task_with_action(getattr(self, "_last_started_tasks", ()), "second_solaris"):
+            self._log(f"第二索拉任务停止，正在检查活动画面：{detail}")
         else:
             self._log(f"自动周本启动条件未满足，已快速报告并进入后台诊断：{detail}")
         self._diagnose_runtime(announce=False)
@@ -5373,6 +5380,9 @@ class App:
                             findings.append(('info', '当前画面未显示素材获取页面的凝素领域入口。'))
                     elif self._task_with_action(diagnostic_tasks, "lahai_blocks") is not None:
                         from tasks.lahai import diagnose_activity
+                        findings.append(diagnose_activity(preview))
+                    elif self._task_with_action(diagnostic_tasks, "second_solaris") is not None:
+                        from tasks.second_solaris import diagnose_activity
                         findings.append(diagnose_activity(preview))
                     elif self._task_with_action(diagnostic_tasks, "daily_routine") is not None:
                         required = [
@@ -6783,6 +6793,17 @@ class App:
         self.dry_run.set(False)
         self._start_worker([task])
 
+    def _start_second_solaris(self) -> None:
+        if self.target_mode.get() != "client":
+            messagebox.showerror("模式不支持", "第二索拉需要 PC 客户端。", parent=self.root)
+            return
+        task = WeeklyTask(name="第二索拉：未名之梦",
+                          steps=[Step(action="second_solaris", label="推进学院日程并领取活动奖励")])
+        self.max_cycles = None
+        self.dry_run.set(False)
+        if self._ensure_admin_for_real_run():
+            self._start_worker([task])
+
     def _start_forgery(self) -> None:
         target = self.forgery_target.get().strip()
         try:
@@ -7094,7 +7115,8 @@ class App:
 
     def _handle_successful_task_completion(self) -> None:
         self._pet_feedback("review", self._event_line("task_complete"))
-        if any(any(step.action in {"tower_challenge", "forgery_challenge", "story_skip", "lahai_blocks"} for step in task.steps)
+        if any(any(step.action in {"tower_challenge", "forgery_challenge", "story_skip",
+                                   "lahai_blocks", "second_solaris"} for step in task.steps)
                for task in getattr(self, "_last_started_tasks", [])):
             self._log("本次任务已停止输入，保持当前／结算界面，不再操作，也不自动关机。")
             return

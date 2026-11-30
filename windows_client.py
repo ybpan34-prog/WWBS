@@ -57,6 +57,10 @@ class BlankGameCapture(RuntimeError):
     """The focused game returned only blank frames."""
 
 
+class ClickTargetChanged(RuntimeError):
+    """The precise click was cancelled before sending any input."""
+
+
 class POINT(ctypes.Structure):
     _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
 
@@ -618,11 +622,11 @@ class ClientWindowController:
         time.sleep(0.08)
         after_move = self.cursor_position()
         if precise and (not moved or abs(after_move[0]-screen_x) > 4 or abs(after_move[1]-screen_y) > 4):
-            raise RuntimeError('光标未落在目标中心，未发送点击。')
+            raise ClickTargetChanged('光标未落在目标中心，未发送点击。')
         if precise and self._input_stopped():
             return {'cancelled': True}
         if verify_bounds and self._client_bbox() != self.last_screen_bbox:
-            raise RuntimeError('点击前窗口已移动，未发送点击。')
+            raise ClickTargetChanged('点击前窗口已移动，未发送点击。')
         self._send_mouse_button(MOUSEEVENTF_LEFTDOWN)
         time.sleep(0.08)
         self._send_mouse_button(MOUSEEVENTF_LEFTUP)

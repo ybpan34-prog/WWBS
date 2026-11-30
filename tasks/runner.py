@@ -212,6 +212,9 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
         elif step.action == "lahai_blocks":
             from tasks.lahai import run_lahai
             run_lahai(self)
+        elif step.action == "second_solaris":
+            from tasks.second_solaris import run_second_solaris
+            run_second_solaris(self)
         elif step.action == "swipe":
             if self.dry_run:
                 self.log("    干运行：跳过滑动。")
