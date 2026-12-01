@@ -114,8 +114,26 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
         self._weekly_observed_target = None
         self._weekly_pending_click = None
         self._weekly_click_at = 0.
+        self._diagnosis_retry_until = 0.
 
     def run_task(self, task: WeeklyTask) -> None:
+        self._diagnosis_retry_until = 0.
+        try:
+            while not self.stop_event.is_set():
+                try:
+                    return self._run_task_once(task)
+                except RuntimeError:
+                    now = time.monotonic()
+                    if self.dry_run or self.stop_event.is_set() or now <= self._diagnosis_retry_until:
+                        raise
+                    message = "疑似诊断，正在自动重试，请不要担心，无需停止任务"
+                    self.log(message)
+                    self.warning(message)
+                    self._diagnosis_retry_until = time.monotonic() + 15
+        finally:
+            self._diagnosis_retry_until = 0.
+
+    def _run_task_once(self, task: WeeklyTask) -> None:
         if task.template_group == 'default' and task.name == DEFAULT_GROUP_NAME:
             from tasks.weekly_150 import run_weekly
             return run_weekly(self)

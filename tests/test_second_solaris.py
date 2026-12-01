@@ -1,9 +1,11 @@
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from PIL import Image, ImageDraw
 
 from app import App
+from tasks.models import TaskNeedsReview
+from tasks.runner import TaskRunner
 from tasks.second_solaris import (
     AcademyFrame, EndingCheckpoint, FestivalRoute, RewardReview, _overview_action, academy_page,
     playable_action, schedule_action,
@@ -18,6 +20,46 @@ def frame(*rows, image=None):
 
 
 class SecondSolarisTests(unittest.TestCase):
+    def test_story_advances_inside_dialogue_paper(self):
+        screen = frame(('卡提希娅没戴棒球帽', 530, 925))
+        action = playable_action(screen, '学院剧情')
+        self.assertEqual(action.label, '推进学院剧情')
+        self.assertEqual(action.point, (1306, 972))
+        self.assertEqual(screen.story_advance('单句推进学院剧情').point, action.point)
+
+    def test_secret_event_confirms_highlighted_option(self):
+        image = Image.new('RGB', (1920, 1080))
+        ImageDraw.Draw(image).rectangle((517, 770, 526, 847), fill='#f9e46b')
+        rows = (('黑暗沉重的秘密', 835, 126),
+                ('接过试卷，装作什么都没看见', 563, 653),
+                ('大为震惊，求老师放过自己', 563, 796))
+        selected = playable_action(frame(*rows, image=image), None)
+        self.assertEqual(selected.key, 'F')
+        self.assertGreater(selected.point[1], 790)
+        fallback = playable_action(frame(*rows), None)
+        self.assertEqual(fallback.key, '')
+        self.assertLess(fallback.point[1], 690)
+
+    def test_commission_tutorial_requires_the_banner_and_instruction(self):
+        image = Image.new('RGB', (1920, 1080))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((596, 291, 1469, 377), fill='white')
+        instruction = ('学院的伙伴有时会发布特别委托', 650, 313)
+        self.assertTrue(frame(instruction, image=image).timed_commission_guide())
+        self.assertFalse(frame(instruction).timed_commission_guide())
+        self.assertFalse(frame(('特别委托', 650, 313), image=image).timed_commission_guide())
+
+    def test_runner_retries_once_before_reporting_review(self):
+        warning = Mock()
+        runner = TaskRunner(Mock(), Mock(), dry_run=False, warning=warning)
+        task = Mock()
+        with patch.object(runner, '_run_task_once', side_effect=TaskNeedsReview('停在学院地图')) as run:
+            with self.assertRaisesRegex(TaskNeedsReview, '停在学院地图'):
+                runner.run_task(task)
+        self.assertEqual(run.call_count, 2)
+        warning.assert_called_once_with('疑似诊断，正在自动重试，请不要担心，无需停止任务')
+        self.assertEqual(runner._diagnosis_retry_until, 0.)
+
     def test_calendar_handles_date_joined_to_the_weekday(self):
         self.assertEqual(frame(('010/28周一', 72, 60)).date(), (10, 28))
 

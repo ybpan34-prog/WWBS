@@ -57,6 +57,16 @@ class AcademyFrame(EntranceFrame):
     def point(self, x, y):
         return round(x*self.image.width), round(y*self.image.height)
 
+    def timed_commission_guide(self):
+        region = (.25, .27, .85, .57)
+        text = ''.join(normalized(row.text) for row in self.rows(region))
+        if '特别委托' not in text or not any(
+                cue in text for cue in ('伙伴有时', '对应地点', '即可接取')):
+            return False
+        # The tutorial has a white banner above the highlighted map location.
+        banner = self.patch(.52, .34, .44, .24).min(axis=-1)
+        return (banner > 220).mean(axis=1).max() > .55
+
     def rows(self, region):
         for line in self.lines:
             words = [
@@ -231,6 +241,10 @@ class AcademyFrame(EntranceFrame):
         arrow = self.patch(.773, .964, .016, .015)
         return (self.story_skip_visible() and (paper.min(axis=-1) > 180).mean() > .88
                 and .14 < (arrow.max(axis=-1) < 100).mean() < .68)
+
+    def story_advance(self, label):
+        # Click inside the dialogue paper, above its narrow bottom edge.
+        return Action(label, self.point(.68, .90))
 
     def map_toolbar_visible(self):
         for x in (.427, .566):
@@ -1001,9 +1015,31 @@ def academy_card_choice(frame):
     return None
 
 
+def secret_event_choice(frame):
+    if not frame.find('黑暗沉重的秘密', region=(.39, .09, .65, .19)):
+        return None
+    options = []
+    for label, top, bottom in (
+        ('接过试卷', .58, .65),
+        ('求老师放过自己', .71, .79),
+        ('鏖战巨大沙虫', .84, .92),
+    ):
+        if row := frame.find(label, region=(.27, top, .70, bottom)):
+            y = row.center[1] / frame.image.height
+            border = frame.patch(.272, y, .012, .057)
+            red, green, blue = np.moveaxis(border, -1, 0)
+            highlighted = ((red > 210) & (green > 192) & (blue < 150)).mean() > .12
+            if highlighted:
+                return Action('确认当前事件选项', row.center, key='F')
+            options.append(row)
+    return control(options[0]) if options else None
+
+
 def playable_action(frame, page, festival=None, *, skip_commission=False, ceremony_draw_done=False,
                     alternate_ending=False):
     """Choose the next action from the current academy screen."""
+    if event_choice := secret_event_choice(frame):
+        return event_choice
     if page == '学年总结' and frame.story_skip_visible(gap_threshold=190):
         return Action('跳过学年总结', frame.point(.954, .068))
     if page == '新学期提示':
@@ -1139,7 +1175,7 @@ def playable_action(frame, page, festival=None, *, skip_commission=False, ceremo
     if page in ('课题清单', '学院历程'):
         return Action(f'关闭{page}', frame.point(.954, .068))
     if page == '学院说明':
-        return Action('继续学院说明', frame.point(.773, .962))
+        return frame.story_advance('继续学院说明')
     if page == '学院旁白':
         return Action('继续学院旁白', frame.point(.50, .973))
     if page == '行动结算':
@@ -1157,8 +1193,8 @@ def playable_action(frame, page, festival=None, *, skip_commission=False, ceremo
             return None
         if frame.story_skip_visible():
             return Action('跳过至下一个选项', frame.point(.954, .068))
-        if any(frame.rows((.25, .83, .76, .94))):
-            return Action('推进学院剧情', frame.point(.773, .962))
+        if any(frame.rows((.23, .80, .79, .95))):
+            return frame.story_advance('推进学院剧情')
         return None
     if page == '行动确认':
         return control(frame.find('确认执行', region=(.40, .68, .68, .93)))
@@ -1246,6 +1282,7 @@ def run_second_solaris(runner):
     interrupted_clicks = 0
     ceremony_draw_done = False
     skip_reminder_handled = False
+    guide_since = None
     try:
         while not runner.stop_event.is_set():
             if runner._capture_for_matching(SCREENSHOT, loading=True) is False:
@@ -1257,6 +1294,21 @@ def run_second_solaris(runner):
                 image = source.convert('RGB')
             lines = ocr.recognize(SCREENSHOT, cancelled=runner.stop_event.is_set)
             frame = AcademyFrame(image, lines)
+            if not runner.dry_run and frame.timed_commission_guide():
+                if guide_since is None:
+                    guide_since = time.monotonic()
+                    runner.log('    第二索拉：等待特别委托引导倒计时结束。')
+                runner.stop_event.wait(POLL_INTERVAL)
+                continue
+            if guide_since is not None:
+                now = time.monotonic()
+                if runner._diagnosis_retry_until > guide_since:
+                    runner._diagnosis_retry_until += now - guide_since
+                guide_since = None
+                missing_since = now
+                unknown_since = None
+                previous_unknown = None
+                action_history.clear()
             page = academy_page(frame)
             if page is None and frame.find('继续旅程', '开始新学期', region=(.57, .51, .99, .99)):
                 controls = crop_ocr(ocr, frame, status_path, runner.stop_event.is_set, (.75, .49, .99, .93))
@@ -1289,7 +1341,7 @@ def run_second_solaris(runner):
                     and not playable_action(frame, page)):
                 landmarks = crop_ocr(ocr, frame, status_path, runner.stop_event.is_set, (.18, .22, .86, .94))
                 home = crop_ocr(ocr, frame, status_path, runner.stop_event.is_set, (.87, .885, .985, .964))
-                frame = AcademyFrame(image, landmarks + home + lines)
+                frame = AcademyFrame(image, landmarks + home + frame.lines)
             if page is None and frame.story_surface():
                 caption = crop_ocr(ocr, frame, status_path, runner.stop_event.is_set, (.23, .82, .78, .97))
                 frame = AcademyFrame(image, caption + lines)
@@ -1418,7 +1470,10 @@ def run_second_solaris(runner):
                             and np.abs(sample-previous_unknown).mean() > 12):
                         missing_since = now
                     previous_unknown = sample
-                if now-missing_since >= (50 if page in ('行动结算', '学院剧情') else 15):
+                timeout = 50 if page in ('行动结算', '学院剧情') else 15
+                if page == '学院地图' and now < runner._diagnosis_retry_until:
+                    timeout = 8
+                if now-missing_since >= timeout:
                     if page == '学院地图' and festival_map(frame):
                         raise TaskNeedsReview('校庆地图未找到其他可识别的入口，已保留当前画面。')
                     raise TaskNeedsReview(f'{NAME}停在{page or "未识别的活动界面"}，请查看当前游戏画面。')
@@ -1433,7 +1488,7 @@ def run_second_solaris(runner):
                 date_key = (calendar[::4, ::4].min(axis=-1) > 170).tobytes()
                 dialogue = (tuple(row.text for row in frame.rows((.15, .35, .68, .54)))
                             if page in ('校庆解谜', '校庆解谜结算') else
-                            tuple(row.text for row in frame.rows((.25, .83, .76, .93)))
+                            tuple(normalized(row.text) for row in frame.rows((.23, .80, .79, .95)))
                             if page in ('学院说明', '学院剧情') else
                             tuple(row.text for row in frame.rows((.20, .43, .81, .58)))
                             if page == '学院旁白' else
@@ -1450,8 +1505,12 @@ def run_second_solaris(runner):
                         runner.stop_event.wait(min(delay, POLL_INTERVAL))
                         continue
                 if action.label == '跳过至下一个选项' and action_history.count(key) >= 2:
-                    action = Action('单句推进学院剧情', frame.point(.773, .962))
+                    action = frame.story_advance('单句推进学院剧情')
                     key = page, date_key, action.label, schedule_state, dialogue, map_target
+                if page == '学院地图' and action.label == '回家' and action_history.count(key) == 2:
+                    action = Action(action.label, action.point, key='G')
+                if action.label == '确认当前事件选项' and action_history.count(key):
+                    action = Action(action.label, action.point)
                 if (page in ('跳过剧情确认', '学院通知', '未拆学院书信', '学院书信',
                              '成人礼抽赏', '成人礼刮奖卡', '成人礼刮奖结果')
                         and action_history and action_history[-1] != key):
