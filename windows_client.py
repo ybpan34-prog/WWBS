@@ -219,6 +219,14 @@ class ClientWindowController:
         else:
             self.press_key(normalized, duration_ms)
 
+    def hold_binding(self, binding: str, duration_ms: int, cancel_event) -> None:
+        normalized = self.normalize_input_binding(binding)
+        if normalized in {"XBUTTON1", "XBUTTON2"}:
+            button = XBUTTON1 if normalized == "XBUTTON1" else XBUTTON2
+            self._press_mouse_side_button(button, duration_ms, cancel_event=cancel_event)
+        else:
+            self.press_keys((normalized,), duration_ms, cancel_event=cancel_event)
+
     def left_click(self) -> None:
         if self._input_stopped():
             return None
@@ -321,7 +329,7 @@ class ClientWindowController:
             raise RuntimeError("镜头转动发送失败，请尝试以管理员身份运行。")
         time.sleep(0.035)
 
-    def _press_mouse_side_button(self, button: int, duration_ms: int) -> None:
+    def _press_mouse_side_button(self, button: int, duration_ms: int, *, cancel_event=None) -> None:
         if self._input_stopped():
             return None
         self._ensure_window()
@@ -332,7 +340,7 @@ class ClientWindowController:
         try:
             self._send_mouse_button(MOUSEEVENTF_XDOWN, button)
             duration = max(0.02, min(duration_ms, 1000) / 1000.0)
-            event = getattr(self, '_input_cancel_event', None)
+            event = cancel_event or getattr(self, '_input_cancel_event', None)
             event.wait(duration) if event is not None else time.sleep(duration)
         finally:
             self._send_mouse_button(MOUSEEVENTF_XUP, button)

@@ -111,7 +111,7 @@ TEMPLATES_DIR = APP_DIR / "templates"
 DEFAULT_GROUP_KEY = "default"
 APP_ICON = APP_DIR / "wwbs.ico"
 APP_VERSION = "1.6.5"
-APP_BUILD = 6
+APP_BUILD = 7
 COMBAT_PRESETS_CONFIG = (Path(sys.executable).resolve().parent
                          if getattr(sys, "frozen", False) else APP_DIR) / "combat-presets.json"
 RUN_NOTICE_DIR = APP_DIR / "assets" / "run-notice"
@@ -4063,6 +4063,7 @@ class App:
         caption = {"idle_attack": "每多少下普攻穿插一次重击", "attack_count": "普攻次数",
                    "jump_attack": "跳跃后普攻次数", "attack_seconds": "普攻秒数",
                    "heavy_count": "重击次数", "heavy_seconds": "左键长按秒数", "wait": "等待秒数", "approach": "向前移动秒数",
+                   "skill_hold": "技能键长按秒数",
                    "skill_count": "技能施放次数", "ultimate_count": "大招施放次数"}.get(kind, "执行次数")
         Label(body, text=ACTION_SPECS[kind][1], fg=COLORS["muted"], bg=COLORS["panel"],
               wraplength=380, justify=LEFT).pack(anchor="w", pady=(0, 12))
@@ -4159,6 +4160,7 @@ class App:
         detail = {"idle_attack": f"空闲普攻；每 {value:g} 下重击一次", "attack_count": f"普攻 {value:g} 次",
                   "jump_attack": f"跳跃后普攻 {value:g} 次", "heavy_count": f"长按重击 {value:g} 次",
                   "heavy_seconds": f"持续按住左键 {value:g} 秒",
+                  "skill_hold": f"持续按住技能键 {value:g} 秒",
                   "attack_seconds": f"普攻 {value:g} 秒", "wait": f"等待 {value:g} 秒",
                   "execute": "按顺序点击 F 一次",
                   "dodge": "按顺序点击右键一次",

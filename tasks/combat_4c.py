@@ -436,6 +436,8 @@ class Combat4CTask:
                 self.controller.hold_left_button_cancelable(duration, self._combat_input_cancel)
             else:
                 self.controller.hold_left_button(duration)
+        elif kind == "skill_hold":
+            self.controller.hold_binding(skill_key, min(1000, round(item["value"] * 1000)), self._combat_input_cancel)
         elif kind == "jump":
             self.controller.press_key("SPACE", 50)
         elif kind == "execute":

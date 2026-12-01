@@ -28,6 +28,7 @@ NAMED_PREFIX = 'WWBS4.'
 LEGACY_NAMED_PREFIX = '4.'
 EXTENDED_NAMED_PREFIX = 'WWBS5.'
 EXPANDED_NAMED_PREFIX = 'WWBS6.'
+HOLD_NAMED_PREFIX = 'WWBS7.'
 MAX_SEED_NAME = 10
 # Frozen WWBS4 data layout: name flag, order, times and action headers.
 NAMED_DICT = bytes.fromhex('00000019000f00050f00050607086901232569011422292269011e27690150600064')
@@ -46,6 +47,7 @@ SHORT_ORDERS = tuple(itertools.permutations((1, 2, 3)))
 EXTENDED_ACTIONS = SHORT_ACTIONS + (("execute", 1, 0), ("skill_count", 1, 0), ("ultimate_count", 1, 0),
                                    ("dodge", 1, 0), ("switch_2", 1, 0), ("switch_3", 1, 0))
 EXPANDED_ACTIONS = EXTENDED_ACTIONS + (("heavy_seconds", 1, 0), ("switch_1", 1, 0), ("jump", 1, 0))
+HOLD_ACTIONS = EXPANDED_ACTIONS + (("skill_hold", 1, 0),)
 
 
 def _checked_preset(preset: dict) -> dict:
@@ -119,7 +121,9 @@ def export_seed(preset: dict, *, seed_name: str | None = None) -> str:
     legacy_kinds = {kind for kind, _, _ in SHORT_ACTIONS}
     extended_kinds = {kind for kind, _, _ in EXTENDED_ACTIONS}
     used_kinds = {item['kind'] for item in checked['modules']}
-    if used_kinds <= legacy_kinds:
+    if 'skill_hold' in used_kinds:
+        prefix, actions = HOLD_NAMED_PREFIX, HOLD_ACTIONS
+    elif used_kinds <= legacy_kinds:
         prefix, actions = NAMED_PREFIX, SHORT_ACTIONS
     elif used_kinds <= extended_kinds:
         prefix, actions = EXTENDED_NAMED_PREFIX, EXTENDED_ACTIONS
@@ -141,7 +145,7 @@ def export_seed(preset: dict, *, seed_name: str | None = None) -> str:
     for item in checked['modules']:
         index = kinds.index(item['kind'])
         _, value, interval = actions[index]
-        escaped = actions is EXPANDED_ACTIONS and index >= 15
+        escaped = len(actions) > 16 and index >= 15
         header = (15 if escaped else index) | ((item['slot']-1) << 4)
         header |= 64 if item['value'] != value else 0
         header |= 128 if item['interval'] != interval else 0
@@ -207,7 +211,7 @@ def _decode_named(name: str, content: str, actions=SHORT_ACTIONS) -> dict:
     for _ in range(count):
         header = reader.take(1)[0]
         index, slot = header & 15, ((header >> 4) & 3)+1
-        if actions is EXPANDED_ACTIONS and index == 15:
+        if len(actions) > 16 and index == 15:
             index += reader.take(1)[0]
         if index >= len(actions) or slot > 3:
             raise ValueError('种子模块类型或角色位无效')
@@ -329,7 +333,8 @@ def decode_seed(seed: str) -> dict:
                 raise ValueError('种子名称不完整')
             name = seed[1:end].replace('\r', '').replace('\n', '').replace('\t', '')
             body = re.sub(formatting, '', ''.join(seed[end+1:].split()))
-            for prefix, actions in ((EXPANDED_NAMED_PREFIX, EXPANDED_ACTIONS),
+            for prefix, actions in ((HOLD_NAMED_PREFIX, HOLD_ACTIONS),
+                                    (EXPANDED_NAMED_PREFIX, EXPANDED_ACTIONS),
                                     (EXTENDED_NAMED_PREFIX, EXTENDED_ACTIONS),
                                     (NAMED_PREFIX, SHORT_ACTIONS), (LEGACY_NAMED_PREFIX, SHORT_ACTIONS)):
                 if body.startswith(prefix):
