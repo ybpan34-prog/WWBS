@@ -718,31 +718,33 @@ SIMPLE_COLORS = {
     "danger": "#ff3b30",
     "preview": "#111318",
 }
+# 深色配色：底色压暗，主色沿用原主题色相并提亮，保证深底上仍然清楚。
 DANIYA_COLORS = {
-    "app_bg": "#fff4f8",
-    "panel": "#fffafd",
-    "panel_alt": "#fff0f6",
-    "line": "#e9b9cf",
-    "line_soft": "#f3d9e5",
-    "text": "#402c39",
-    "muted": "#806474",
-    "primary": "#d65f98",
-    "primary_hover": "#e976ab",
-    "danger": "#c94f73",
-    "preview": "#241d2d",
+    "app_bg": "#161016",
+    "panel": "#1d151c",
+    "panel_alt": "#271b24",
+    "line": "#4b3642",
+    "line_soft": "#30232c",
+    "text": "#f4ecf2",
+    "muted": "#ab96a4",
+    "primary": "#e576a4",
+    "primary_hover": "#f08abd",
+    "danger": "#d0708a",
+    "preview": "#0b080c",
 }
+# 深色配色：偏冷的紫黑底，霓虹粉主色保留科技感。
 AEMEATH_COLORS = {
-    "app_bg": "#fff7fb",
-    "panel": "#fffdfd",
-    "panel_alt": "#fff0f7",
-    "line": "#e8b7ce",
-    "line_soft": "#f3d9e6",
-    "text": "#43303f",
-    "muted": "#856778",
-    "primary": "#d95d9d",
-    "primary_hover": "#ee78b4",
-    "danger": "#c84e78",
-    "preview": "#252336",
+    "app_bg": "#120f17",
+    "panel": "#191420",
+    "panel_alt": "#221a2a",
+    "line": "#5a3c55",
+    "line_soft": "#33253a",
+    "text": "#f6eef7",
+    "muted": "#b29cb4",
+    "primary": "#ee6dbb",
+    "primary_hover": "#f78dd0",
+    "danger": "#d0617f",
+    "preview": "#08060b",
 }
 JINGRAN_COLORS = {
     "app_bg": "#0a1117",
@@ -757,18 +759,19 @@ JINGRAN_COLORS = {
     "danger": "#d17a58",
     "preview": "#050a0f",
 }
+# 深色配色：深海蓝底，冰蓝主色提亮，和卡提希娅的立绘基调一致。
 CARTETHYIA_COLORS = {
-    "app_bg": "#edf4ff",
-    "panel": "#f9fbff",
-    "panel_alt": "#e3edfb",
-    "line": "#9db6d8",
-    "line_soft": "#cbd9ec",
-    "text": "#1c2c4a",
-    "muted": "#587096",
-    "primary": "#315faf",
-    "primary_hover": "#4778ca",
-    "danger": "#9d5366",
-    "preview": "#09152b",
+    "app_bg": "#0d1524",
+    "panel": "#121c2e",
+    "panel_alt": "#182338",
+    "line": "#2f4a72",
+    "line_soft": "#22344f",
+    "text": "#eef4ff",
+    "muted": "#9db2d2",
+    "primary": "#5b8fd6",
+    "primary_hover": "#79a8e8",
+    "danger": "#cf7f90",
+    "preview": "#060d18",
 }
 XIUAN_COLORS = {
     "app_bg": "#080f21",
@@ -791,9 +794,9 @@ THEME_DEFINITIONS = {
         "colors": DANIYA_COLORS,
         "banner_title": "达妮娅",
         "banner_subtitle": "我不太擅长战斗啦……可以申请偷懒吗？",
-        "banner_overlay": (24, 18, 42, 34),
-        "banner_text": "#fff7fb",
-        "banner_muted": "#f5c9dd",
+        "banner_overlay": (10, 6, 14, 96),
+        "banner_text": "#fdf2f8",
+        "banner_muted": "#e9b7cf",
         "focus_y": 0.38,
     },
     "aemeath": {
@@ -803,9 +806,9 @@ THEME_DEFINITIONS = {
         "colors": AEMEATH_COLORS,
         "banner_title": "爱弥斯",
         "banner_subtitle": "拯救什么这种事，本来就很酷，很美好啊。",
-        "banner_overlay": (255, 244, 250, 28),
-        "banner_text": "#4a3043",
-        "banner_muted": "#8a5d77",
+        "banner_overlay": (10, 5, 10, 108),
+        "banner_text": "#fdf4fa",
+        "banner_muted": "#e6b6cd",
         "focus_y": 0.24,
     },
     "jingran": {
@@ -827,9 +830,9 @@ THEME_DEFINITIONS = {
         "colors": CARTETHYIA_COLORS,
         "banner_title": "卡提希娅",
         "banner_subtitle": "“即便身处命运的漩涡，我也有想要坚持的事。”——卡提希娅",
-        "banner_overlay": (4, 16, 42, 92),
-        "banner_text": "#f8fbff",
-        "banner_muted": "#d9e8ff",
+        "banner_overlay": (4, 12, 32, 100),
+        "banner_text": "#f2f7ff",
+        "banner_muted": "#c6dbff",
         "focus_y": 0.43,
     },
     "xiuan": {
@@ -1195,10 +1198,71 @@ class App:
             return
         self._startup_ui_scheduled = True
         signal_update_ready()
+        run_action = getattr(self, "_auto_run_action", None)
+        if run_action:
+            self._auto_run_action = None
+            wait = int(getattr(self, "_auto_run_wait", 0) or 0)
+            settle = int(getattr(self, "_auto_run_settle", 0) or 0)
+            if wait > 0 or settle > 0:
+                threading.Thread(
+                    target=self._run_action_when_game_ready,
+                    args=(run_action, wait, settle),
+                    daemon=True,
+                ).start()
+            else:
+                self.root.after(600, lambda: self._run_action_by_id(run_action))
         self.root.after(160, self._start_desktop_pet)
         self.root.after(200, self._report_settings_import)
         if not ('--admin-restarted' in sys.argv and is_running_as_admin()):
             self.root.after(300, self._show_startup_notice_once)
+
+    # ---------------- 命令行触发：--run <id> 直接执行主页的快捷任务 ----------------
+    def _run_action_by_id(self, action_id: str) -> bool:
+        """按 id 执行主页快捷任务；可用 id 见 HOME_ACTION_IDS。"""
+        entry = getattr(self, "_quick_task_commands", {}).get(action_id)
+        if entry is None:
+            self._log(f"命令行指定的快捷任务不存在：{action_id}（可用：{', '.join(HOME_ACTION_IDS)}）")
+            return False
+        title, command = entry
+        self._log(f"命令行触发快捷任务：{title}（{action_id}）")
+        self.root.after(0, command)
+        return True
+
+    def _game_window_ready(self) -> tuple[bool, str]:
+        """游戏窗口在不在（只认标题含鸣潮/Wuthering Waves、尺寸像游戏画面的窗口）。"""
+        try:
+            controller = ClientWindowController()
+            hwnd = controller._find_window()
+            if hwnd:
+                return True, controller._window_title(hwnd)
+        except Exception as error:      # 没有窗口时 _find_window 会抛 RuntimeError
+            return False, str(error)
+        return False, ""
+
+    def _run_action_when_game_ready(self, action_id: str, wait_seconds: int, settle_seconds: int) -> None:
+        """--run 时先等游戏窗口出现，再执行；避免游戏还没起来就进诊断流程。"""
+        wait_seconds = max(0, wait_seconds)
+        deadline = time.time() + wait_seconds
+        reported = -1
+        while True:
+            ready, title = self._game_window_ready()
+            if ready:
+                if settle_seconds > 0:
+                    self._log(f"检测到游戏窗口（{title}），{settle_seconds} 秒后执行 {action_id}")
+                    time.sleep(settle_seconds)
+                else:
+                    self._log(f"检测到游戏窗口（{title}），执行 {action_id}")
+                self.root.after(0, lambda: self._run_action_by_id(action_id))
+                return
+            left = deadline - time.time()
+            if left <= 0:
+                self._log(f"等了 {wait_seconds} 秒还没看到游戏窗口，本次不执行 {action_id}（{title}）")
+                return
+            waited = int(wait_seconds - left)
+            if waited // 10 != reported:
+                reported = waited // 10
+                self._log(f"等待游戏窗口…（已等 {waited} 秒 / 最多 {wait_seconds} 秒）")
+            time.sleep(2)
 
     @staticmethod
     def _theme_pack_valid(theme_id: str, path: Path | None = None) -> bool:
@@ -3167,6 +3231,42 @@ class App:
         style.configure("TRadiobutton", background=COLORS["panel"], foreground=COLORS["text"], font=(FONT_FAMILY, 10))
         style.map("TRadiobutton", background=[("active", COLORS["panel"])])
         style.configure("Vertical.TScrollbar", background=COLORS["line_soft"], troughcolor=COLORS["panel"], borderwidth=0, arrowcolor=COLORS["muted"])
+        # ttk 的下拉框和进度条默认是系统浅色，深色主题里会突兀，这里一并跟随主题配色。
+        style.configure(
+            "TCombobox",
+            padding=4,
+            fieldbackground=COLORS["panel"],
+            background=COLORS["panel_alt"],
+            foreground=COLORS["text"],
+            arrowcolor=COLORS["text"],
+            bordercolor=COLORS["line"],
+            lightcolor=COLORS["panel"],
+            darkcolor=COLORS["line"],
+            selectbackground=COLORS["primary"],
+            selectforeground="#ffffff",
+        )
+        style.map(
+            "TCombobox",
+            fieldbackground=[("readonly", COLORS["panel"]), ("disabled", COLORS["panel_alt"])],
+            foreground=[("readonly", COLORS["text"]), ("disabled", COLORS["muted"])],
+            background=[("active", COLORS["panel_alt"])],
+            arrowcolor=[("active", COLORS["primary"])],
+        )
+        for option, value in (
+            ("*TCombobox*Listbox.background", COLORS["panel"]),
+            ("*TCombobox*Listbox.foreground", COLORS["text"]),
+            ("*TCombobox*Listbox.selectBackground", COLORS["primary"]),
+            ("*TCombobox*Listbox.selectForeground", "#ffffff"),
+        ):
+            self.root.option_add(option, value)
+        style.configure(
+            "Horizontal.TProgressbar",
+            background=COLORS["primary"],
+            troughcolor=COLORS["panel_alt"],
+            bordercolor=COLORS["line"],
+            lightcolor=COLORS["primary"],
+            darkcolor=COLORS["primary"],
+        )
 
     def _draw_nav_button(self, index: int, hovered: bool = False) -> None:
         button, title = self._nav_buttons[index]
@@ -7744,6 +7844,41 @@ def ensure_default_config() -> None:
     ConfigStore(DEFAULT_CONFIG).save(sample)
 
 
+HOME_ACTION_IDS = (
+    "weekly_rewards", "daily", "combat_4c_custom", "boss_challenge",
+    "tower", "forgery", "lahai_blocks", "second_solaris",
+)
+
+
+def _parse_run_argument(argv: list[str]) -> str:
+    """从命令行里取 --run <id> 或 --run=<id>；没有就返回空串。
+
+    例：wwbs.exe --run daily   启动后直接执行"一键日常"。
+    """
+    for index, arg in enumerate(argv):
+        if arg == "--run" and index + 1 < len(argv):
+            return argv[index + 1].strip()
+        if arg.startswith("--run="):
+            return arg[len("--run="):].strip()
+    return ""
+
+
+def _parse_int_argument(argv: list[str], name: str, default: int) -> int:
+    """取 --name <整数> 或 --name=<整数>；没有或不是数字就用默认值。"""
+    for index, arg in enumerate(argv):
+        if arg == name and index + 1 < len(argv):
+            value = argv[index + 1]
+        elif arg.startswith(name + "="):
+            value = arg[len(name) + 1:]
+        else:
+            continue
+        try:
+            return int(str(value).strip())
+        except (TypeError, ValueError):
+            return default
+    return default
+
+
 def main() -> None:
     if getattr(sys, 'frozen', False):
         bootstrap_own_settings(USER_SETTINGS_DIR, APP_DIR)
@@ -7756,6 +7891,9 @@ def main() -> None:
     root = Tk()
     root.withdraw()
     ui = App(root)
+    ui._auto_run_action = _parse_run_argument(sys.argv) or None
+    ui._auto_run_wait = _parse_int_argument(sys.argv, "--run-wait", 240)
+    ui._auto_run_settle = _parse_int_argument(sys.argv, "--run-delay", 0)
     show_ready_main_window(root, ui._on_main_window_ready, ui._refresh_after_restore)
     root.mainloop()
 
