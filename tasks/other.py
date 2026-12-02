@@ -1227,66 +1227,39 @@ class OtherTask:
 
     def _collect_daily_reward_in_stages(self, cycle_index: int) -> bool:
         screenshot = APP_DIR / "_runtime_screenshot.png"
-        deadline = time.monotonic() + REWARD_SEARCH_SECONDS
+        started = time.monotonic()
+        deadline = started + REWARD_SEARCH_SECONDS
         threshold = getattr(self, "daily_orb_confidence", .45)
-
-        def capture():
-            return self._capture_for_matching(screenshot) is not False and not self.stop_event.is_set()
-
-        # Inspect the claim dialog only once on entry. The next phase is camera-only.
-        if not self.stop_event.is_set() and capture() and self._daily_reward_dialog_present(screenshot):
-            self._claim_daily_double_reward(cycle_index)
-            return True
-
         camera = RewardCamera()
         last_marker = None
         clear_frames = 0
+        uncertain_frames = 0
+        orb_misses = 0
+        before_move = None
+        scan_steps = 0
+        interactions = 0
+        logged_arrow = False
+        logged_approach = False
+        logged_scan = False
+        self.log(f"    第{cycle_index}轮：开始寻找奖励光球。")
         while time.monotonic() < deadline and not self.stop_event.is_set():
-            if not capture():
-                clear_frames = 0
-                last_marker = None
+            if self._capture_for_matching(screenshot) is False:
+                clear_frames = uncertain_frames = orb_misses = 0
+                last_marker = before_move = None
                 self._sleep_interruptible(.06)
                 continue
-            x, y, _, direction = self._daily_reward_marker(screenshot, last_marker)
-            last_marker = (x, y) if x is not None else None
-            if direction is None:
-                clear_frames += 1
-                if clear_frames >= 2:
-                    break
-            else:
-                clear_frames = 0
-                if direction != "uncertain" and not self.stop_event.is_set():
-                    with Image.open(screenshot) as frame:
-                        width, height = frame.size
-                    turn = "left" if direction == "down" else direction
-                    self.controller.move_mouse_relative(*camera.follow(turn, x, y, width, height))
-            self._sleep_interruptible(.06)
-        else:
             if self.stop_event.is_set():
                 return False
-            raise RuntimeError("未确认奖励箭头消失，已停止寻找奖励。")
-
-        before_move = None
-        rear_turns = 0
-        interactions = 0
-        fresh = True  # The frame that confirmed arrow clearance can also show the orb.
-        while time.monotonic() < deadline and not self.stop_event.is_set():
-            if not fresh and not capture():
-                self._sleep_interruptible(.06)
-                continue
-            fresh = False
-            # An F interaction or game transition may open this after the entry check.
-            # Check before orb matching: the white dialog itself resembles a bright orb.
             if self._daily_reward_dialog_present(screenshot):
                 self._claim_daily_double_reward(cycle_index)
                 return True
-            orb_x, _, confidence = self._daily_reward_orb_location(screenshot)
+            prompt = self._find_daily_reward_prompt(screenshot)
             if self.stop_event.is_set():
                 return False
-            found = orb_x is not None and confidence >= threshold
-            if found and self._find_daily_reward_prompt(screenshot) is not None:
+            if prompt is not None:
                 self.controller.press_key("F", 100)
                 interactions += 1
+                self.log(f"    第{cycle_index}轮：已看到领取提示，按 F（用时 {time.monotonic()-started:.1f} 秒）。")
                 state = self._wait_daily_reward_dialog(timeout=2.0)
                 if self.stop_event.is_set():
                     return False
@@ -1299,31 +1272,77 @@ class OtherTask:
                     return False
                 if interactions >= 2:
                     raise RuntimeError("两次按 F 后均未确认领取窗口。")
-                before_move = None
+                clear_frames = uncertain_frames = orb_misses = 0
+                last_marker = before_move = None
                 continue
 
+            if clear_frames < 2:
+                x, y, _, direction = self._daily_reward_marker(screenshot, last_marker)
+                if self.stop_event.is_set():
+                    return False
+                last_marker = (x, y) if x is not None else None
+                if direction is None:
+                    clear_frames += 1
+                    uncertain_frames = 0
+                    if clear_frames < 2:
+                        self._sleep_interruptible(.06)
+                        continue
+                else:
+                    clear_frames = 0
+                    if direction == "uncertain":
+                        uncertain_frames += 1
+                        if uncertain_frames >= 3:
+                            self.controller.move_mouse_relative(ORB_SCAN_STEP // 3, 0)
+                            uncertain_frames = 0
+                    else:
+                        uncertain_frames = 0
+                        with Image.open(screenshot) as frame:
+                            width, height = frame.size
+                        turn = "left" if direction == "down" else direction
+                        if not logged_arrow:
+                            self.log(f"    第{cycle_index}轮：已识别奖励箭头，转动镜头（用时 {time.monotonic()-started:.1f} 秒）。")
+                            logged_arrow = True
+                        self.controller.move_mouse_relative(*camera.follow(turn, x, y, width, height))
+                    continue
+
+            orb_x, _, confidence = self._daily_reward_orb_location(screenshot)
+            if self.stop_event.is_set():
+                return False
+            found = orb_x is not None and confidence >= threshold
             if before_move is not None and confidence < before_move * .70:
-                self.log("    移动后光球置信度下降超过30%，停步并向身后找。")
-                rear_turns = 8
+                self.log("    移动后光球置信度下降超过30%，停步并转动镜头重新定位。")
+                orb_misses = 1
                 found = False
             before_move = None
-            if rear_turns and not found:
+            if not found:
+                orb_misses += 1
+                if orb_misses < 2:
+                    self._sleep_interruptible(.06)
+                    continue
+                if not logged_scan:
+                    self.log(f"    第{cycle_index}轮：当前视野未定位光球，转动镜头搜索（用时 {time.monotonic()-started:.1f} 秒）。")
+                    logged_scan = True
                 self.controller.move_mouse_relative(ORB_SCAN_STEP, 0)
-                rear_turns -= 1
+                scan_steps += 1
+                if scan_steps == 8:
+                    scan_steps = orb_misses = clear_frames = 0
+                    last_marker = None
+                    camera.previous_turn = None
                 continue
-            if found:
-                rear_turns = 0
-                with Image.open(screenshot) as frame:
-                    width = frame.width
-                offset = orb_x - width / 2
-                keys = ("W",)
-                if abs(offset) > width * .05:
-                    keys += ("A" if offset < 0 else "D",)
-                if not self.stop_event.is_set():
-                    self.controller.press_keys(keys, 750)
-                    before_move = confidence
-                continue
-            self._sleep_interruptible(.06)
+
+            orb_misses = scan_steps = 0
+            with Image.open(screenshot) as frame:
+                width = frame.width
+            offset = orb_x - width / 2
+            keys = ("W",)
+            if abs(offset) > width * .05:
+                keys += ("A" if offset < 0 else "D",)
+            if not self.stop_event.is_set():
+                if not logged_approach:
+                    self.log(f"    第{cycle_index}轮：已定位光球，开始接近（置信度 {confidence:.2f}，用时 {time.monotonic()-started:.1f} 秒）。")
+                    logged_approach = True
+                self.controller.press_keys(keys, 750)
+                before_move = confidence
         if self.stop_event.is_set():
             return False
         raise RuntimeError("奖励阶段未找到可领取的光球，已停止。")

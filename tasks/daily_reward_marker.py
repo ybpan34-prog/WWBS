@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from image_matcher import _fast_fft_length, _match_single_scale_gray, _window_sum
+from image_matcher import cv2, _fast_fft_length, _match_gameplay_gray, _match_single_scale_gray, _window_sum
 
 
 @lru_cache(maxsize=1)
@@ -38,13 +38,26 @@ def _find_marker_in_region(image, bounds, width, reduction):
     left, top, _, _ = bounds
     region = image.crop(bounds)
     region = region.resize((round(region.width*reduction), round(region.height*reduction)), Image.Resampling.LANCZOS)
-    scene = np.asarray(region, dtype=np.float64)/255
+    pixels = np.asarray(region)
+    scene = pixels.astype(np.float64)/255 if cv2 is None else None
+    if cv2 is not None:
+        integral, squared = cv2.integral2(pixels, sdepth=cv2.CV_64F, sqdepth=cv2.CV_64F)
     best = None
     scene_transforms = {}
     sides = dict.fromkeys(max(12, round(37*width/1600*reduction*f))
                           for f in (.8, .9, .97, 1.05, 1.15, 1.3))
     for side in sides:
-        if side >= min(scene.shape):
+        if side >= min(pixels.shape):
+            continue
+        if cv2 is not None:
+            sums = _integral_windows(integral, side)
+            variance = _integral_windows(squared, side) - sums**2/side**2
+            for template, minimum_variance in _resized_marker_templates(side):
+                scores = cv2.matchTemplate(pixels, template, cv2.TM_CCOEFF_NORMED)
+                scores[variance < minimum_variance] = -1.
+                _, score, _, (x, y) = cv2.minMaxLoc(scores)
+                if best is None or score > best[0]:
+                    best = score, x, y, side
             continue
         shape = tuple(_fast_fft_length(n+side-1) for n in scene.shape)
         if shape not in scene_transforms:
@@ -67,12 +80,22 @@ def _find_marker_in_region(image, bounds, width, reduction):
     return left+round((x+side/2)/reduction), top+round((y+side/2)/reduction), score
 
 
+def _integral_windows(table, side):
+    return table[side:, side:] - table[:-side, side:] - table[side:, :-side] + table[:-side, :-side]
+
+
+@lru_cache(maxsize=6)
+def _resized_marker_templates(side):
+    patches = (np.asarray(template.resize((side, side), Image.Resampling.LANCZOS))
+               for template in _templates())
+    return tuple((patch, patch.var() * patch.size * .08**2) for patch in patches)
+
+
 @lru_cache(maxsize=6)
 def _marker_kernels(side, shape):
     result = []
-    for template in _templates():
-        patch = np.asarray(template.resize((side, side), Image.Resampling.LANCZOS), dtype=np.float64)/255
-        patch -= patch.mean()
+    for template, _ in _resized_marker_templates(side):
+        patch = (template.astype(np.float64) - template.mean())/255
         result.append((np.fft.rfft2(patch[::-1, ::-1], s=shape, axes=(0, 1)), np.linalg.norm(patch)))
     return result
 
@@ -120,6 +143,7 @@ def reward_marker_direction(screenshot, x, y):
              'down_left': (x-side*1.55, y+side*.35, x-side*.08, y+side*1.55)}
     best = (0., None)
     possible_arrow = False
+    match_template = _match_gameplay_gray if cv2 is not None else _match_single_scale_gray
     for direction, box in boxes.items():
         left, top, right, bottom = (round(value) for value in box)
         left, top = max(0, left), max(0, top)
@@ -135,7 +159,7 @@ def reward_marker_direction(screenshot, x, y):
                 if size[0] >= scene.shape[1] or size[1] >= scene.shape[0]:
                     continue
                 patch = np.asarray(template.resize(size, Image.Resampling.NEAREST), dtype=np.float64)/255
-                match = _match_single_scale_gray(scene, patch)
+                match = match_template(scene, patch)
                 if direction.startswith('down_') and abs(left+match.center[0]-x) < side*.15:
                     continue
                 # A corner glyph on either side of the ring must turn horizontally.

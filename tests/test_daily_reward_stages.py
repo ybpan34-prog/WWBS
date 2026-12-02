@@ -31,6 +31,7 @@ class DailyRewardStagesTest(unittest.TestCase):
         self.events.attach_mock(self.runner.controller, "controller")
         self.events.capture.return_value = True
         self.events.dialog.return_value = False
+        self.events.prompt.return_value = None
 
     def test_existing_dialog_is_claimed_before_navigation(self):
         self.events.dialog.return_value = True
@@ -45,14 +46,15 @@ class DailyRewardStagesTest(unittest.TestCase):
             (600, 300, .9, "left"), (960, 300, .9, None), (960, 300, .9, None),
         ]
         self.events.orb.side_effect = [(960, 300, .8), (None, None, .55), (960, 300, .85)]
-        self.events.prompt.side_effect = [None, (900, 500)]
+        self.events.prompt.side_effect = [None]*5 + [(900, 500)]
         self.assertTrue(self.navigation._collect_daily_reward(2))
         self.assertEqual([event[0] for event in self.events.mock_calls if event[0] != "capture"], [
-            "dialog", "arrow", "controller.move_mouse_relative", "arrow", "arrow",
-            "dialog", "orb", "prompt", "controller.press_keys", "dialog", "orb", "controller.move_mouse_relative",
-            "dialog", "orb", "prompt", "controller.press_key", "claim",
+            "dialog", "prompt", "arrow", "controller.move_mouse_relative", "dialog", "prompt", "arrow",
+            "dialog", "prompt", "arrow", "orb", "controller.press_keys", "dialog", "prompt", "orb",
+            "controller.move_mouse_relative", "dialog", "prompt", "orb", "controller.press_keys",
+            "dialog", "prompt", "controller.press_key", "claim",
         ])
-        self.runner.controller.press_keys.assert_called_once_with(("W",), 750)
+        self.assertEqual(self.runner.controller.press_keys.call_args_list, [call(("W",), 750)]*2)
         self.runner.controller.press_key.assert_called_once_with("F", 100)
         self.assertEqual(self.runner.controller.move_mouse_relative.call_args, call(450, 0))
         self.events.claim.assert_called_once_with(2)
@@ -64,7 +66,27 @@ class DailyRewardStagesTest(unittest.TestCase):
         ]
         self.assertTrue(self.navigation._collect_daily_reward(1))
         self.events.orb.assert_not_called()
-        self.events.prompt.assert_not_called()
+        self.events.prompt.assert_called_once()
         self.runner.controller.press_keys.assert_not_called()
         self.events.claim.assert_called_once_with(1)
         self.assertEqual(self.events.dialog.call_count, 2)
+
+    def test_visible_claim_prompt_takes_priority_without_a_white_orb(self):
+        self.events.prompt.return_value = (900, 500)
+        self.assertTrue(self.navigation._collect_daily_reward(2))
+        self.events.arrow.assert_not_called()
+        self.events.orb.assert_not_called()
+        self.runner.controller.press_key.assert_called_once_with("F", 100)
+        self.events.claim.assert_called_once_with(2)
+
+    def test_missing_orb_starts_camera_search_after_two_fresh_orb_checks(self):
+        self.events.arrow.return_value = (None, None, 0., None)
+        self.events.capture.side_effect = [True, False, True, True, True, True]
+        self.events.orb.side_effect = [(None, None, .12), (None, None, .15)]
+        self.events.prompt.side_effect = [None]*4 + [(900, 500)]
+        self.assertTrue(self.navigation._collect_daily_reward(2))
+        self.assertEqual(self.events.orb.call_count, 2)
+        self.assertEqual(self.events.arrow.call_count, 3)
+        self.runner.controller.move_mouse_relative.assert_called_once_with(450, 0)
+        self.runner.controller.press_keys.assert_not_called()
+        self.events.claim.assert_called_once_with(2)
