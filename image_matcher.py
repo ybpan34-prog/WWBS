@@ -7,6 +7,11 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageFilter
 
+try:
+    import cv2
+except ImportError:
+    cv2 = None
+
 
 @dataclass
 class MatchResult:
@@ -24,6 +29,22 @@ class MatchResult:
 class TemplateMatcher:
     def __init__(self, templates_dir: Path):
         self.templates_dir = templates_dir
+        self.accelerate_matching = False
+        self._fast_frame = None
+
+    def _fast_gray_frame(self, path: Path, reuse: bool) -> Image.Image:
+        if reuse:
+            path = Path(path)
+            stat = path.stat()
+            identity = (path, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino)
+            cached = self._fast_frame
+            if cached is not None and cached[0] == identity:
+                return cached[1]
+        with Image.open(path) as source:
+            image = source.convert("L")
+        if reuse:
+            self._fast_frame = (identity, image)
+        return image
 
     def find(
         self,
@@ -98,13 +119,13 @@ class TemplateMatcher:
         region: tuple[int, int, int, int] | None = None,
         template_crop: tuple[int, int, int, int] | None = None,
     ) -> MatchResult:
-        """Fast presence check using one grayscale FFT, capped at 1920px for 4K input."""
+        """Search one grayscale scale, capped at 1920 pixels for 4K input."""
         template_path = self.templates_dir / template_name
         if not template_path.exists():
             raise FileNotFoundError(f"模板不存在: {template_path}")
 
-        with Image.open(screenshot_path) as source:
-            screenshot_image = source.convert("L")
+        accelerated = self.accelerate_matching and template_path.parent.name in {"daily", "tower"}
+        screenshot_image = self._fast_gray_frame(screenshot_path, accelerated)
         origin_x = 0
         origin_y = 0
         if region is not None:
@@ -145,7 +166,8 @@ class TemplateMatcher:
         if template.shape[0] >= screenshot.shape[0] or template.shape[1] >= screenshot.shape[1]:
             raise RuntimeError("模板尺寸不适合当前截图。")
 
-        reduced = _match_single_scale_gray(screenshot, template)
+        match = _match_gameplay_gray if accelerated and cv2 is not None else _match_single_scale_gray
+        reduced = match(screenshot, template)
         result = MatchResult(
             x=round(reduced.x / reduction) + origin_x,
             y=round(reduced.y / reduction) + origin_y,
@@ -232,6 +254,26 @@ def _match_single_scale_gray(image: np.ndarray, template: np.ndarray) -> MatchRe
     scores = np.clip(scores, -1.0, 1.0)
     y, x = np.unravel_index(np.argmax(scores), scores.shape)
     return MatchResult(x=int(x), y=int(y), width=int(tw), height=int(th), score=float(scores[y, x]))
+
+
+def _match_gameplay_gray(image: np.ndarray, template: np.ndarray) -> MatchResult:
+    """Keep the FFT matcher's normalized scores and low-detail rejection."""
+    th, tw = template.shape
+    template_norm = float(np.linalg.norm(template - template.mean()))
+    if template_norm < 1e-6:
+        return _match_single_scale_gray(image, template)
+    gray = image.astype(np.float32)
+    scores = cv2.matchTemplate(gray, template.astype(np.float32), cv2.TM_CCOEFF_NORMED)
+    integral, squared = cv2.integral2(gray, sdepth=cv2.CV_64F, sqdepth=cv2.CV_64F)
+
+    def window_sum(table):
+        return table[th:, tw:] - table[:-th, tw:] - table[th:, :-tw] + table[:-th, :-tw]
+
+    sums = window_sum(integral)
+    variance = window_sum(squared) - sums * sums / (tw * th)
+    scores[variance < (template_norm * .08) ** 2] = -1.
+    y, x = np.unravel_index(np.argmax(scores), scores.shape)
+    return MatchResult(x=int(x), y=int(y), width=tw, height=th, score=float(scores[y, x]))
 
 
 def _window_sum(image: np.ndarray, height: int, width: int) -> np.ndarray:

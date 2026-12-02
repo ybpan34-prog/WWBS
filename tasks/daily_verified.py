@@ -92,8 +92,11 @@ class VerifiedDailyNavigation(Daily154Navigation):
                 return None  # Disabled grey claim buttons are not pending rewards.
         return match
 
-    def _open_terminal_destination(self, label, x_ratio=None, y_ratio=None, *, require_transition=False):
+    def _open_terminal_destination(self, label, x_ratio=None, y_ratio=None, *, require_transition=False,
+                                   open_terminal_directly=False):
         radio_exit_attempts = 0
+        initial_action_taken = False
+        initial_escape = False
         point = confirmation = None
         radio_open = False
 
@@ -106,18 +109,31 @@ class VerifiedDailyNavigation(Daily154Navigation):
             radio_open = False
             if point is not None:
                 return False
+            if open_terminal_directly:
+                if self._panel(path, label):
+                    return True
+                if not initial_action_taken:
+                    return False
             if label == '索拉指南':
                 confirmation = self._radio_obtained_confirmation(path)
                 if confirmation is not None:
                     return False
                 radio_open = self._panel(path, '先约电台')
-                return not radio_open and self._panel(path, label)
+                return not radio_open and not open_terminal_directly and self._panel(path, label)
             return self._panel(path, label)
 
         def action(path):
-            nonlocal radio_exit_attempts
+            nonlocal radio_exit_attempts, initial_action_taken, initial_escape
+            initial_escape = False
             if point is not None:
+                initial_action_taken = True
                 return self._tap(point)
+            if open_terminal_directly and not initial_action_taken and not self.stop_event.is_set():
+                initial_action_taken = True
+                initial_escape = True
+                self.controller.press_key('ESC', 70)
+                self.log('    开场按 Esc 打开终端，继续定位索拉指南。')
+                return True
             if confirmation is not None:
                 return self._tap(confirmation.center)
             if radio_open:
@@ -129,13 +145,14 @@ class VerifiedDailyNavigation(Daily154Navigation):
                     self.controller.press_key('ESC', 70)
                     return True
                 return False
-            if self._world(path) and not self.stop_event.is_set():
+            if not open_terminal_directly and self._world(path) and not self.stop_event.is_set():
                 self.controller.press_key('ESC', 70)
                 return True
             return False
 
         return self._checks.transition('进入'+label, ready, action,
-                                       timeout=40 if label == '索拉指南' else 22, max_actions=6)
+                                       timeout=40 if label == '索拉指南' else 22, max_actions=6,
+                                       action_delay=lambda: .2 if initial_escape else 1.8)
 
     def _tap_page_close(self, path):
         if self._panel(path, '先约电台'):
@@ -154,6 +171,8 @@ class VerifiedDailyNavigation(Daily154Navigation):
         target = team_start_target(path)
         if target is not None:
             return target
+        if tacet_card_list_present(path) or self._terminal(path):
+            return None
         if self._world(path) or self._battle(path) or self._runner._read_daily_settlement(path) is not None:
             return None
         with Image.open(path) as source:
@@ -179,8 +198,6 @@ class VerifiedDailyNavigation(Daily154Navigation):
                     object.__setattr__(self, '_ocr', None)
         # A fallback is restricted to the known post-zone-selection step and
         # requires a distinct, text-bearing pale button, not an arbitrary point.
-        if tacet_card_list_present(path) or self._terminal(path):
-            return None
         rgb = np.asarray(image)
         x1, x2, y1, y2 = round(width*.76), round(width*.98), round(height*.86), round(height*.97)
         area = rgb[y1:y2, x1:x2]
@@ -226,7 +243,7 @@ class VerifiedDailyNavigation(Daily154Navigation):
             if result is None:
                 return None, None
             title, button = result
-            point = button.center if button and height*.20 < button.center[1] < height*.88 else None
+            point = button.center if button and height*.20 < button.center[1] < height*.94 else None
             return title, point
 
         numbered = template in ('zone_huangshi_gaodi_1.png', 'zone_huangshi_gaodi_2.png')
@@ -245,7 +262,7 @@ class VerifiedDailyNavigation(Daily154Navigation):
         # The button is commonly lower than the title, within the same card.
         # Restrict both the search and the accepted click to that card's span.
         top = max(round(height*.19), y-round(height*.022))
-        bottom = min(round(height*.885), y+round(height*.080))
+        bottom = min(round(height*.94), y+round(height*.080))
         if bottom-top < round(height*.024):
             return title, None
         for name, scale in (('zone_direct_challenge.png', base), ('zone_go_native.png', base*1600/1920)):
@@ -532,7 +549,7 @@ class VerifiedDailyNavigation(Daily154Navigation):
 
     def _open_daily_tacet_field(self, zone_template: str) -> bool:
         self.log("    打开索拉指南 → 素材获取 → 无音清剿。")
-        if not self._open_terminal_destination("索拉指南", 0.515, 0.671):
+        if not self._open_terminal_destination("索拉指南", 0.515, 0.671, open_terminal_directly=True):
             return False
         vision = WeeklyRewardsVision(ROOT/'templates/weekly')
         state = ['']
@@ -566,7 +583,6 @@ class VerifiedDailyNavigation(Daily154Navigation):
             threshold=0.78,
             region_ratio=(0.015, 0.10, 0.095, 0.88),
         )
-        self._sleep_interruptible(1.0)
         self._select_daily_tacet_section()
 
         screenshot = APP_DIR / "_runtime_screenshot.png"
@@ -589,13 +605,13 @@ class VerifiedDailyNavigation(Daily154Navigation):
 
             with Image.open(screenshot) as image:
                 panel = image.crop((round(width*.37), round(height*.19),
-                                    round(width*.96), round(height*.88))).convert('L')
+                                    round(width*.96), round(height*.94))).convert('L')
                 sample = np.asarray(panel.resize((64, 48)), dtype=np.int16)
             stationary = stationary+1 if previous_panel is not None and np.abs(sample-previous_panel).mean() < 1.5 else 0
             previous_panel = sample
             if title is not None:
                 partial_attempts += 1
-                if partial_attempts > 6 or stationary >= 2:
+                if partial_attempts > 6:
                     raise RuntimeError(f'已找到「{self.daily_zone_name}」，但同一行的挑战按钮无法确认。')
                 # Move the card toward the middle. At the middle, a missing
                 # button is not evidence that scrolling would make it appear.

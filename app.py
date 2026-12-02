@@ -96,6 +96,7 @@ from cartethyia_persona import (
     respond_to_user as cartethyia_respond_to_user,
     welcome_dialogue as cartethyia_welcome_dialogue,
 )
+import xiuan_persona
 from local_agent import (AgentReply, LocalAgentConfig, LocalCartethyiaAgent,
                          discover_local_models, list_service_models, service_base)
 from sillytavern_bridge import PORT as SILLYTAVERN_BRIDGE_PORT, SillyTavernBridge
@@ -110,8 +111,8 @@ DEFAULT_CONFIG = USER_SETTINGS_DIR / "weekly_tasks.json"
 TEMPLATES_DIR = APP_DIR / "templates"
 DEFAULT_GROUP_KEY = "default"
 APP_ICON = APP_DIR / "wwbs.ico"
-APP_VERSION = "1.6.5"
-APP_BUILD = 7
+APP_VERSION = "1.6.6"
+APP_BUILD = 1
 COMBAT_PRESETS_CONFIG = (Path(sys.executable).resolve().parent
                          if getattr(sys, "frozen", False) else APP_DIR) / "combat-presets.json"
 RUN_NOTICE_DIR = APP_DIR / "assets" / "run-notice"
@@ -190,6 +191,7 @@ DANIYA_THEME_PACK = APP_DIR / "optional-themes" / "daniya-theme.wwbstheme"
 AEMEATH_THEME_PACK = APP_DIR / "optional-themes" / "aemeath-theme.wwbstheme"
 JINGRAN_THEME_PACK = APP_DIR / "optional-themes" / "jingran-theme.wwbstheme"
 CARTETHYIA_THEME_PACK = APP_DIR / "optional-themes" / "cartethyia-theme.wwbstheme"
+XIUAN_THEME_PACK = APP_DIR / "optional-themes" / "xiuan-theme.wwbstheme"
 UPDATE_API_URL = "https://api.github.com/repos/ybpan34-prog/WWBS/releases/latest"
 UPDATE_ASSET_NAME = "wwbs-exe.zip"
 ABOUT_BILIBILI_URL = "https://www.bilibili.com/video/BV1aPuo6uE9r/"
@@ -205,6 +207,7 @@ UPDATE_NOTICE = """v1.3.5 更新内容
 2. 请将游戏窗口调整为 1920*1080p 或等比例缩放。
 3. 请先完成周本的新手教程，并将速度调整至 MAX。"""
 UPDATE_HISTORY = [
+    ('v1.6.6', (APP_DIR / 'release-notes-v1.6.6.md').read_text(encoding='utf-8').strip()),
     ('v1.6.5', '### 构建 1\n\n- 快捷任务新增「第二索拉：未名之梦」，推进学院日程并领取限时奖励。\n- 学院商店按可用学院徽记选择低价商品，支持从活动页或已有进度继续。\n- 学年总结支持右上角跳过，守岸人后日谈提示可自动确认。\n- 验收目标为限时奖励 14/14 和「第二索拉毕业季」印章。\n\n### 构建 2\n\n- 修复一键日常从终端进入索拉指南时的识别顺序，并延长页面复核时间。\n- 任务运行时自动隐藏桌宠，任务结束后恢复。原来隐藏的桌宠保持隐藏。\n\n### 构建 3\n\n- 「深塔挑战」更名为「自动战斗」，新增指定快捷任务和自动战斗快捷键，三组快捷键均可自定义。\n- 战斗排轴模块之间加入默认 0.3 秒间隔，旧排轴无需修改。\n- 移除「周常拿满星声」快捷任务。\n- 修复任务结束时桌宠提示丢失、日常失败误报周常和旧排轴缺少驻场时间时的报错。\n\n### 构建 4\n\n- 程序内更新公告累计显示 1.6.5 各构建的变更。\n\n### 构建 5\n\n- 第二索拉等待特别委托引导结束，再继续学院地图流程。\n- 修复回家未推进及「黑暗沉重的秘密」选项卡住。\n- 任务首次遇到运行异常时自动重试，15 秒内再次异常则停止。\n\n### 构建 6\n\n- 修复学院剧情单句推进点击位置，并扩大台词变化的识别范围。\n- 修复「第二索拉：未名之梦」新档反复点击锁定选项的问题。'),
     ('v1.6.4', (APP_DIR / 'release-notes-v1.6.4-summary.md').read_text(encoding='utf-8').strip()),
     ('v1.6.4beta', 'WWBS 1.6.4 beta\n一键日常战后依次检查领取窗口、跟随箭头、寻找光球。\n每次向光球移动0.75秒，置信度相对下降超过30%时停步向身后找。'),
@@ -767,6 +770,19 @@ CARTETHYIA_COLORS = {
     "danger": "#9d5366",
     "preview": "#09152b",
 }
+XIUAN_COLORS = {
+    "app_bg": "#080f21",
+    "panel": "#121c32",
+    "panel_alt": "#172640",
+    "line": "#46648a",
+    "line_soft": "#304661",
+    "text": "#eef7ff",
+    "muted": "#b4c9e3",
+    "primary": "#559be0",
+    "primary_hover": "#73b7f1",
+    "danger": "#ec909b",
+    "preview": "#050c1a",
+}
 THEME_DEFINITIONS = {
     "daniya": {
         "pack": DANIYA_THEME_PACK,
@@ -815,6 +831,18 @@ THEME_DEFINITIONS = {
         "banner_text": "#f8fbff",
         "banner_muted": "#d9e8ff",
         "focus_y": 0.43,
+    },
+    "xiuan": {
+        "pack": XIUAN_THEME_PACK,
+        "manifest_id": "xiuan-blue-night",
+        "name": "守岸人主题",
+        "colors": XIUAN_COLORS,
+        "banner_title": "守岸人",
+        "banner_subtitle": xiuan_persona.SIGNATURE_LINE,
+        "banner_overlay": (5, 14, 33, 72),
+        "banner_text": "#f8fbff",
+        "banner_muted": "#daeeff",
+        "focus_y": 0.37,
     },
 }
 PET_DEFINITIONS = {
@@ -886,6 +914,25 @@ PET_DEFINITIONS = {
             "text": "#24324e",
         },
     },
+    "xiuan": {
+        "name": "守岸人",
+        "frames": APP_DIR / "pet-assets" / "xiuan-chibi" / "frames",
+        "scale": 1.0,
+        "alpha_cutoff": 128,
+        "event_line": xiuan_persona.event_line,
+        "idle_line": xiuan_persona.idle_line,
+        "welcome_dialogue": xiuan_persona.welcome_dialogue,
+        "bubble_palette": {
+            "shadow": "#101d38",
+            "body": "#f3f9ff",
+            "outline": "#749cce",
+            "badge": "#27548c",
+            "badge_outline": "#426da6",
+            "ornament": "#72cafa",
+            "ornament_outline": "#3882bc",
+            "text": "#203b61",
+        },
+    },
 }
 
 PET_AGENT_PROMPT_LAYERS = {
@@ -898,6 +945,12 @@ PET_AGENT_PROMPT_LAYERS = {
         cartethyia_personality_prompt,
         cartethyia_dialogue_prompt,
     ),
+    "xiuan": (
+        xiuan_persona.SYSTEM_PROMPT,
+        xiuan_persona.CHARACTER_PROMPT,
+        xiuan_persona.PERSONALITY_PROMPT,
+        xiuan_persona.DIALOGUE_PROMPT,
+    ),
 }
 
 PET_AGENT_FALLBACKS = {
@@ -905,6 +958,7 @@ PET_AGENT_FALLBACKS = {
     "aemeath": lambda message: aemeath_respond_to_user(message).text,
     "jingran": lambda message: jingran_respond_to_user(message).text,
     "cartethyia": lambda message: cartethyia_respond_to_user(message).text,
+    "xiuan": xiuan_persona.respond_to_user,
 }
 
 AGENT_TASK_LABELS = {
@@ -936,6 +990,11 @@ PET_AGENT_DIALOG_THEMES = {
         "border": "#8ab9e8", "editor": "#ffffff", "accent": "#4a91d2", "accent_active": "#397fbe",
         "cancel": "#e5eef7", "cancel_text": "#476582", "subtitle": "义人，想和我说些什么？",
     },
+    "xiuan": {
+        "background": "#f0f7ff", "header": "#dbeafe", "title": "#203b61", "muted": "#4c678a",
+        "border": "#91b0d5", "editor": "#ffffff", "accent": "#2e63a0", "accent_active": "#254f81",
+        "cancel": "#e2edfa", "cancel_text": "#3c5c82", "subtitle": "我在。想聊些什么？",
+    },
 }
 
 COLORS = dict(SIMPLE_COLORS)
@@ -951,6 +1010,8 @@ class App:
         self.pet_id = self._select_startup_pet(preferred_pet_id, self.theme_id)
         self.pet_definition = PET_DEFINITIONS[self.pet_id]
         self.pet_name = str(self.pet_definition["name"])
+        self._shouanren = (xiuan_persona.Persona(USER_SETTINGS_DIR / xiuan_persona.STATE_FILE)
+                          if self.pet_id == "xiuan" else None)
         COLORS.clear()
         COLORS.update(THEME_DEFINITIONS.get(self.theme_id, {}).get("colors", SIMPLE_COLORS))
         self.root.title(f"wwbs {APP_VERSION}（构建 {APP_BUILD}）")
@@ -1035,6 +1096,8 @@ class App:
             character_name=self.pet_name,
             fallback_reply=PET_AGENT_FALLBACKS[self.pet_id],
             bridge=self.sillytavern_bridge,
+            **({"persona_context": self._shouanren.context,
+                "reply_filter": xiuan_persona.allow_reply} if self._shouanren else {}),
         )
         self._agent_chat_busy = False
         self.chat_history = ChatHistory(USER_SETTINGS_DIR / "pet-chat-history.json")
@@ -1287,6 +1350,12 @@ class App:
     def _save_pet_visibility(self, visible: bool) -> None:
         self.pet_visible = bool(visible)
         self._save_pet_display_settings(visible=self.pet_visible)
+        persona = getattr(self, "_shouanren", None)
+        if persona is not None:
+            if not self.pet_visible:
+                persona.depart()
+            elif self.desktop_pet is not None:
+                self._show_shouanren_welcome()
 
     def _current_cartethyia_agent_config(self) -> LocalAgentConfig:
         return LocalAgentConfig(
@@ -1584,7 +1653,11 @@ class App:
         dialog.geometry(f"{width}x{height}{x:+d}{y:+d}")
         dialog.grab_set()
         editor.focus_force()
-        self.root.wait_window(dialog)
+        self._pet_chat_dialog_open = True
+        try:
+            self.root.wait_window(dialog)
+        finally:
+            self._pet_chat_dialog_open = False
         return result["value"]
 
     def _open_cartethyia_chat(self) -> None:
@@ -1592,6 +1665,11 @@ class App:
             self._pet_feedback("waiting", "我还在整理刚才的话，稍等我一下。", 3200)
             return
         if not self.cartethyia_agent_enabled.get():
+            if getattr(self, "_shouanren", None) is not None:
+                message = self._ask_cartethyia_chat_message()
+                if message and message.strip():
+                    self._reply_as_shouanren(message.strip())
+                return
             self._pet_feedback("failed", "本地 Agent 还没有启用，请先到设置页完成配置。", 5200)
             return
         if not self._save_cartethyia_agent_settings(announce=False):
@@ -1609,6 +1687,9 @@ class App:
             return
         message = message.strip()
         self._pending_chat_pet = (self.pet_id, self.pet_name)
+        if getattr(self, "_shouanren", None) is not None:
+            self._pending_shouanren_message = message
+            self._pending_shouanren_mood = self._shouanren.observe(message)
         self._record_pet_chat("你", message)
         self._agent_chat_busy = True
 
@@ -1829,6 +1910,10 @@ class App:
         self._agent_chat_busy = False
         pet_id, pet_name = getattr(self, "_pending_chat_pet", (self.pet_id, self.pet_name))
         if error is not None:
+            if pet_id == "xiuan" and getattr(self, "_shouanren", None) is not None:
+                self._log(f"守岸人已切到本地应答：{error}")
+                self._reply_as_shouanren(self._pending_shouanren_message, observed=True)
+                return
             self._record_pet_chat("系统", error, pet_id)
             self._pet_feedback("failed", error, 7200)
             return
@@ -1837,9 +1922,20 @@ class App:
         display_text = self._agent_reply_with_action(reply)
         self._record_pet_chat(pet_name, display_text, pet_id)
         duration = max(5200, min(11000, 2600 + len(display_text) * 115))
-        self._pet_feedback("waving", display_text, duration)
+        mood = getattr(self, "_pending_shouanren_mood", xiuan_persona.Emotion.NORMAL)
+        action = xiuan_persona.ACTIONS[mood] if pet_id == "xiuan" else "waving"
+        self._pet_feedback(action, display_text, duration)
         if reply.tool is not None:
             self._execute_cartethyia_agent_tool(reply.tool)
+
+    def _reply_as_shouanren(self, message: str, *, observed: bool = False) -> None:
+        if not observed:
+            self._shouanren.observe(message)
+            self._record_pet_chat("你", message)
+        reply = self._shouanren.reply(message)
+        self._record_pet_chat(self.pet_name, reply.text)
+        duration = max(5200, min(11000, 2600 + len(reply.text) * 115))
+        self._pet_feedback(reply.action, reply.text, duration)
 
     def _execute_cartethyia_agent_tool(self, tool: str) -> None:
         actions = {
@@ -3015,7 +3111,11 @@ class App:
         canvas = getattr(self, "theme_banner", None)
         if source is None or canvas is None or not canvas.winfo_exists():
             return
-        width = max(canvas.winfo_width(), 1100)
+        width = canvas.winfo_width()
+        if self.theme_id != "xiuan":
+            width = max(width, 1100)
+        if width <= 1:
+            return
         height = THEME_BANNER_HEIGHT
         source_width, source_height = source.size
         definition = THEME_DEFINITIONS[self.theme_id]
@@ -4663,6 +4763,7 @@ class App:
         self._ui_button(theme_actions, text="使用爱弥斯主题", command=lambda: self._select_theme("aemeath")).pack(side=LEFT, padx=(10, 0))
         self._ui_button(theme_actions, text="使用景燃主题", command=lambda: self._select_theme("jingran")).pack(side=LEFT, padx=(10, 0))
         self._ui_button(theme_actions, text="使用卡提希娅主题", command=lambda: self._select_theme("cartethyia")).pack(side=LEFT, padx=(10, 0))
+        self._ui_button(theme_actions, text="使用守岸人主题", command=lambda: self._select_theme("xiuan")).pack(side=LEFT, padx=(10, 0))
         self._wrap_button_row(theme_actions)
         theme_hint = Label(
             theme_box,
@@ -4684,6 +4785,7 @@ class App:
         self._ui_button(pet_actions, text="使用爱弥斯", command=lambda: self._select_pet("aemeath")).pack(side=LEFT, padx=(10, 0))
         self._ui_button(pet_actions, text="使用景燃", command=lambda: self._select_pet("jingran")).pack(side=LEFT, padx=(10, 0))
         self._ui_button(pet_actions, text="使用卡提希娅", command=lambda: self._select_pet("cartethyia")).pack(side=LEFT, padx=(10, 0))
+        self._ui_button(pet_actions, text="使用守岸人", command=lambda: self._select_pet("xiuan")).pack(side=LEFT, padx=(10, 0))
         self._wrap_button_row(pet_actions)
         pet_hint = Label(
             pet_select_box,
@@ -5135,6 +5237,7 @@ class App:
     def _start_desktop_pet(self) -> None:
         if self.desktop_pet is not None:
             return
+        persona = getattr(self, "_shouanren", None)
         try:
             self.desktop_pet = DesktopPet(
                 self.root,
@@ -5152,6 +5255,7 @@ class App:
                     "run_daily": lambda: self._start_daily_routine(require_confirmation=False),
                     "run_4c_custom": self._start_custom_4c,
                     "stop_task": self._stop,
+                    **({"interact": persona.observe} if persona else {}),
                     **{
                         f"pet_size_{percent}": lambda value=percent: self._set_pet_size_percent(value)
                         for percent in (70, 85, 100, 115, 130, 150)
@@ -5160,8 +5264,11 @@ class App:
                 pet_name=self.pet_name,
                 app_version=APP_VERSION,
                 app_icon=APP_ICON,
-                idle_line_factory=self.pet_definition["idle_line"],
-                allow_generated_speech=lambda: not self.cartethyia_agent_enabled.get(),
+                idle_line_factory=persona.idle if persona else self.pet_definition["idle_line"],
+                allow_generated_speech=(
+                    lambda: not self._agent_chat_busy and not getattr(self, "_pet_chat_dialog_open", False)
+                    and self.desktop_pet is not None and not self.desktop_pet.working
+                ) if persona else (lambda: not self.cartethyia_agent_enabled.get()),
                 bubble_palette=self.pet_definition["bubble_palette"],
                 look_spritesheet=self.pet_definition.get("look_spritesheet"),
                 alpha_cutoff=self.pet_definition.get("alpha_cutoff"),
@@ -5180,12 +5287,14 @@ class App:
                 on_visibility_changed=self._save_pet_visibility,
                 on_look_enabled_changed=self._save_pet_look_from_menu,
                 on_auto_jump_enabled_changed=self._save_pet_auto_jump_from_menu,
-                speak_on_interact=self.pet_id == "jingran",
-                chatter_delay_range=(12000, 24000) if self.pet_id == "jingran" else None,
+                speak_on_interact=self.pet_id in {"jingran", "xiuan"},
+                chatter_delay_range=(90000, 160000) if persona else ((12000, 24000) if self.pet_id == "jingran" else None),
             )
             self._log(f"{self.pet_name}已启动：拖动移动，双击互动，右键执行功能或运行诊断。")
             welcome_factory = self.pet_definition.get("welcome_dialogue")
-            if callable(welcome_factory) and not self.cartethyia_agent_enabled.get():
+            if persona is not None and self.pet_visible:
+                self.root.after(420, self._show_shouanren_welcome)
+            elif persona is None and callable(welcome_factory) and not self.cartethyia_agent_enabled.get():
                 welcome = welcome_factory()
                 self.root.after(
                     420,
@@ -5197,6 +5306,12 @@ class App:
                 )
         except Exception as exc:
             self._log(f"{self.pet_name}启动失败：{exc}")
+
+    def _show_shouanren_welcome(self) -> None:
+        if self.desktop_pet is None or not self.desktop_pet.visible or self.desktop_pet.working:
+            return
+        welcome = self._shouanren.welcome()
+        self._pet_feedback(welcome.action, welcome.text, 5400)
 
     def _toggle_desktop_pet(self) -> None:
         if self.desktop_pet is None:
@@ -5548,6 +5663,8 @@ class App:
         self.sillytavern_bridge.stop()
         if self.pet_id == "aemeath":
             record_aemeath_departure()
+        if getattr(self, "_shouanren", None) is not None:
+            self._shouanren.depart()
         if self._hotkey_poll_job is not None:
             try:
                 self.root.after_cancel(self._hotkey_poll_job)
@@ -5610,7 +5727,7 @@ class App:
         box.pack(fill=X, pady=(0, 14))
         Label(box, text="全局快捷键", bg=COLORS["panel_alt"], font=(FONT_FAMILY, 11, "bold")).pack(anchor="w")
         self._task_hotkey_fields = []
-        for label, value in zip(("停止／重跑上次任务", "运行指定快捷任务", "开启自动战斗"), self._task_hotkey_labels):
+        for label, value in zip(("停止／重跑上次任务", "运行指定快捷任务", "开启／停止自动战斗"), self._task_hotkey_labels):
             row = Frame(box, bg=COLORS["panel_alt"])
             row.pack(fill=X, pady=(6, 0))
             Label(row, text=label, width=17, anchor="w", bg=COLORS["panel_alt"]).pack(side=LEFT)
@@ -5704,6 +5821,10 @@ class App:
 
     def _run_task_hotkey(self, index):
         if self.worker is not None and self.worker.is_alive():
+            tasks = getattr(self, "_last_started_tasks", ())
+            if (index == 2 and len(tasks) == 1 and self._task_with_action(tasks, "tower_challenge")
+                    and not self.stop_event.is_set()):
+                self._stop()
             return
         modal = getattr(self, "_settings_import_window", None)
         if getattr(self, "_update_installing", False) or (modal is not None and modal.winfo_exists()):

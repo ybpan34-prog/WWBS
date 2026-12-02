@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import random
 from pathlib import Path
+from time import monotonic
 from tkinter import BooleanVar, Canvas, Menu, Toplevel
 from typing import Callable
 
@@ -23,6 +24,7 @@ class DesktopPet:
         "running": 120,
         "review": 165,
     }
+    WALK_DELAYS = {"walking-left": 155, "walking-right": 155}
     ONE_SHOT_REPEATS = {
         "waving": 2,
         "jumping": 1,
@@ -32,6 +34,9 @@ class DesktopPet:
         "waiting": 1,
     }
     CHATTER_ACTIONS = ("waving", "jumping", "review", "waiting")
+    BUTTERFLY_DURATION = 3.2
+    BUTTERFLY_TRANSITION = 0.28
+    BUTTERFLY_WINGBEAT = (1, 2, 3, 2)
     COMMAND_LABELS = (
         ("周常拿满奖励", "run_rewards"),
         ("一键日常（2轮双倍）", "run_daily"),
@@ -111,6 +116,9 @@ class DesktopPet:
             pass
 
         self.frames = self._load_frames()
+        self.butterfly_frames = self._load_butterfly_frames()
+        self._butterfly_flight: tuple[float, int, int, int, int] | None = None
+        self._next_butterfly_at = monotonic() + random.uniform(35, 55) if self.butterfly_frames else math.inf
         self.look_frames = self._load_look_frames()
         first = self.frames["idle"][0]
         self.width, self.height = first.width(), first.height()
@@ -144,6 +152,8 @@ class DesktopPet:
             if command is not None:
                 self.menu.add_command(label=label, command=command)
         self.menu.add_separator()
+        if self.butterfly_frames:
+            self.menu.add_command(label="化蝶飞行", command=self._start_butterfly_flight)
         self.look_enabled_var = None
         self.auto_jump_enabled_var = None
         if self.auto_jump_enabled is not None:
@@ -248,7 +258,8 @@ class DesktopPet:
     def _load_frames(self):
         loaded = {}
         landing_image = None
-        for state in self.STATE_DELAYS:
+        walking = (state for state in self.WALK_DELAYS if (self.frames_dir / state).is_dir())
+        for state in (*self.STATE_DELAYS, *walking):
             if state == "landing":
                 continue
             paths = sorted((self.frames_dir / state).glob("*.png"))
@@ -266,6 +277,18 @@ class DesktopPet:
         if landing_image is not None:
             loaded["landing"] = [ImageTk.PhotoImage(landing_image, master=self.window)]
         return loaded
+
+    def _load_butterfly_frames(self) -> list[ImageTk.PhotoImage]:
+        folder = self.frames_dir / "butterfly"
+        if not folder.is_dir():
+            return []
+        frames = []
+        for index in range(4):
+            with Image.open(folder / f"{index:02}.png") as source:
+                target = (round(source.width * self.scale), round(source.height * self.scale))
+                image = self._scale_and_prepare_image(source, target)
+                frames.append(ImageTk.PhotoImage(image, master=self.window))
+        return frames
 
     def _prepare_image(self, source: Image.Image) -> Image.Image:
         """Prepare RGBA art for Tk's color-keyed transparent windows.
@@ -376,10 +399,14 @@ class DesktopPet:
 
         self.window.update_idletasks()
         self._cancel_forward_jump(restore_ground=True)
+        if self._end_butterfly_flight():
+            self.window.update_idletasks()
+            self._schedule_roam(3500)
         old_center_x = self.window.winfo_x() + self.width // 2
         old_bottom_y = self.window.winfo_y() + self.height
         self.scale = new_scale
         self.frames = self._load_frames()
+        self.butterfly_frames = self._load_butterfly_frames()
         self.look_frames = self._load_look_frames()
 
         sequence = self.frames.get(self.state, self.frames["idle"])
@@ -401,6 +428,9 @@ class DesktopPet:
 
     def _animate(self):
         if not self.visible:
+            return
+        if getattr(self, "_butterfly_flight", None) is not None and self._animate_butterfly():
+            self._animation_job = self.window.after(33, self._animate)
             return
         sequence = self.frames[self.state]
         look_frame = self._pointer_look_frame()
@@ -427,9 +457,12 @@ class DesktopPet:
                 if not (self.state == "jumping" and self._airborne):
                     self.state = "idle"
                     self.state_cycles = 0
-        self._animation_job = self.window.after(self.STATE_DELAYS[self.state], self._animate)
+        delay = self.WALK_DELAYS.get(self.state) or self.STATE_DELAYS[self.state]
+        self._animation_job = self.window.after(delay, self._animate)
 
     def play(self, state: str):
+        if state in self.frames and self._end_butterfly_flight():
+            self._schedule_roam(3500)
         if state == "jumping" and self.forward_jump_enabled and not self._airborne:
             if self._begin_forward_jump():
                 return
@@ -440,6 +473,69 @@ class DesktopPet:
         self.state = state
         self.frame_index = 0
         self.state_cycles = 0
+
+    def _start_butterfly_flight(self) -> bool:
+        if (not self.butterfly_frames or not self.visible or self.working or self.dragging
+                or self._airborne or self._butterfly_flight is not None):
+            return False
+        self._cancel_roam()
+        self._cancel_move()
+        if self._bubble_job is not None:
+            self.bubble_window.after_cancel(self._bubble_job)
+            self._hide_bubble()
+        self.window.update_idletasks()
+        max_x = max(0, self.root.winfo_screenwidth() - self.width)
+        max_y = max(0, self.root.winfo_screenheight() - self.height)
+        x = max(0, min(max_x, self.window.winfo_x()))
+        y = max(0, min(max_y, self.window.winfo_y()))
+        direction = 1 if max_x - x > x else -1
+        destination = max(0, min(max_x, x + direction * 240))
+        rise = min(100, y) if y >= 100 else -min(100, max_y - y)
+        started = monotonic()
+        self._butterfly_flight = (started, x, y, destination, rise)
+        self._next_butterfly_at = started + random.uniform(35, 55)
+        self.state = "butterfly"
+        if self._animation_job is not None:
+            self.window.after_cancel(self._animation_job)
+        self._animate()
+        return True
+
+    def _animate_butterfly(self) -> bool:
+        started, x, ground_y, destination, rise = self._butterfly_flight
+        elapsed = monotonic() - started
+        if elapsed >= self.BUTTERFLY_DURATION:
+            self._end_butterfly_flight(destination)
+            self._schedule_roam(3500)
+            return False
+
+        transition = self.BUTTERFLY_TRANSITION
+        flight_time = elapsed - transition
+        flight_duration = self.BUTTERFLY_DURATION - 2 * transition
+        progress = max(0.0, min(1.0, flight_time / flight_duration))
+        eased = progress * progress * (3 - 2 * progress)
+        lift = rise * math.sin(math.pi * progress) * (0.9 + 0.1 * math.sin(5 * math.tau * progress))
+        frame = 0
+        if 0 < progress < 1:
+            step = int(flight_time / 0.1) % len(self.BUTTERFLY_WINGBEAT)
+            frame = self.BUTTERFLY_WINGBEAT[step]
+        self.window.geometry(f"+{round(x + (destination - x) * eased)}+{ground_y - round(lift)}")
+        self.canvas.itemconfigure(self.image_item, image=self.butterfly_frames[frame])
+        return True
+
+    def _end_butterfly_flight(self, landing_x: int | None = None) -> bool:
+        flight = getattr(self, "_butterfly_flight", None)
+        if flight is None:
+            return False
+        if landing_x is None:
+            self.window.update_idletasks()
+            landing_x = self.window.winfo_x()
+        self.window.geometry(f"+{landing_x}+{flight[2]}")
+        self._butterfly_flight = None
+        self.state = "idle"
+        self.frame_index = 0
+        self.state_cycles = 0
+        self.canvas.itemconfigure(self.image_item, image=self.frames["idle"][0])
+        return True
 
     def say(self, text: str, duration: int = 3200):
         if not self.visible or self.working:
@@ -762,6 +858,8 @@ class DesktopPet:
 
     def _start_drag(self, event):
         self._cancel_forward_jump(restore_ground=True)
+        if self._end_butterfly_flight():
+            self.window.update_idletasks()
         self.dragging = True
         self._drag_offset = (event.x_root - self.window.winfo_x(), event.y_root - self.window.winfo_y())
         self._cancel_move()
@@ -780,6 +878,8 @@ class DesktopPet:
         self._schedule_roam(3500)
 
     def _interact(self, _event=None):
+        if (callback := getattr(self, "commands", {}).get("interact")) is not None:
+            callback()
         if self.forward_jump_enabled:
             if self.speak_on_interact:
                 self._speak_generated_line(play_action=False)
@@ -815,6 +915,7 @@ class DesktopPet:
         self.working = working
         if working:
             self._cancel_forward_jump(restore_ground=True)
+            self._end_butterfly_flight()
             self._cancel_roam()
             self._cancel_move()
             self._cancel_auto_jump()
@@ -828,12 +929,16 @@ class DesktopPet:
 
     def _schedule_roam(self, delay=5000):
         self._cancel_roam()
-        if self.visible and self.roaming and not self.working and not self.dragging:
+        if (self.visible and self.roaming and not self.working and not self.dragging
+                and getattr(self, "_butterfly_flight", None) is None):
             self._roam_job = self.window.after(delay, self._begin_roam)
 
     def _begin_roam(self):
         self._roam_job = None
         if not (self.visible and self.roaming) or self.working or self.dragging:
+            return
+        if (monotonic() >= getattr(self, "_next_butterfly_at", math.inf)
+                and self.state == "idle" and self._bubble_job is None and self._start_butterfly_flight()):
             return
         direction = random.choice((-1, 1))
         screen_w = self.root.winfo_screenwidth()
@@ -842,10 +947,17 @@ class DesktopPet:
             direction = 1
         elif x + self.width > screen_w - 35:
             direction = -1
-        self._move_step = 4 * direction
         self._facing_direction = direction
         self._move_remaining = random.randint(22, 48)
-        self.play("running-right" if direction > 0 else "running-left")
+        side = "right" if direction > 0 else "left"
+        walk = f"walking-{side}"
+        if walk in self.frames:
+            running = self._move_remaining >= 40
+            self._move_step = (6 if running else 3) * direction
+            self.play(f"running-{side}" if running else walk)
+        else:
+            self._move_step = 4 * direction
+            self.play(f"running-{side}")
         self._move_tick()
 
     def _move_tick(self):
@@ -899,6 +1011,7 @@ class DesktopPet:
         self._cancel_move()
         self._cancel_auto_jump()
         self._cancel_forward_jump(restore_ground=True)
+        self._end_butterfly_flight()
         self._hide_bubble()
         if self._chatter_job:
             try:
@@ -929,6 +1042,7 @@ class DesktopPet:
         self._cancel_move()
         self._cancel_auto_jump()
         self._cancel_forward_jump(restore_ground=True)
+        self._end_butterfly_flight()
         if self._chatter_job:
             try:
                 self.window.after_cancel(self._chatter_job)

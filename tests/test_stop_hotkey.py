@@ -1,5 +1,6 @@
 import threading
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 from app import App, parse_task_hotkey
@@ -25,6 +26,25 @@ class StopHotkeyTests(unittest.TestCase):
         application._run_task_hotkey(1)
         application._run_task_hotkey(2)
         daily.assert_called_once_with()
+        battle.assert_called_once_with()
+
+    def test_auto_battle_hotkey_stops_active_battle_and_can_start_again(self):
+        application = App.__new__(App)
+        application.worker = Mock()
+        application.worker.is_alive.return_value = True
+        application.stop_event = threading.Event()
+        application._stop = Mock(side_effect=application.stop_event.set)
+        battle = Mock()
+        application._quick_task_commands = {"tower": ("自动战斗", battle)}
+        application._last_started_tasks = [SimpleNamespace(steps=[SimpleNamespace(action="tower_challenge")])]
+
+        application._run_task_hotkey(2)
+        application._run_task_hotkey(2)
+        application._stop.assert_called_once_with()
+        battle.assert_not_called()
+
+        application.worker.is_alive.return_value = False
+        application._run_task_hotkey(2)
         battle.assert_called_once_with()
 
     def test_async_key_polling_stops_once_per_key_press(self):

@@ -391,6 +391,8 @@ class Combat4CTask:
         if idle_worker is not None:
             idle_worker.pause()
         attack_enabled.clear()
+        if kind == "windup":
+            return not self.stop_event.is_set()
         if kind in SWITCH_ACTIONS:
             if self.stop_event.is_set() or self._rotation_battle_finished:
                 return False
@@ -472,7 +474,7 @@ class Combat4CTask:
                 # scheduler so idle clicks and ending checks remain responsive.
                 delay = {'skill': .2, 'ultimate': .8, 'echo': self.ECHO_ACTION_SETTLE_DELAY}[kind]
                 rotation.defer_cast_followup(time.monotonic(), delay)
-                idle_worker.arm(idle_module, rotation.visit_deadline, not_before=time.monotonic()+rotation.MODULE_GAP)
+                idle_worker.arm(idle_module, rotation.visit_deadline, not_before=time.monotonic()+rotation.module_gap)
         elif kind == "approach":
             duration = min(float(item["value"]), max(0, rotation.visit_deadline - time.monotonic()))
             if callable(getattr(type(self.controller), 'press_keys_cancelable', None)):

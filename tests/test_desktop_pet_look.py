@@ -1,6 +1,6 @@
 import inspect
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from PIL import Image
 
@@ -9,6 +9,41 @@ import jingran_persona
 
 
 class DesktopPetLookTests(unittest.TestCase):
+    def test_roam_uses_separate_gaits_and_starts_due_butterfly_flight(self) -> None:
+        pet = DesktopPet.__new__(DesktopPet)
+        pet.visible = pet.roaming = True
+        pet.working = pet.dragging = False
+        pet.state = "idle"
+        pet._bubble_job = None
+        pet._next_butterfly_at = 40.0
+        pet.frames = {"walking-right": [object()]}
+        pet.window = Mock()
+        pet.window.winfo_x.return_value = 200
+        pet.root = Mock()
+        pet.root.winfo_screenwidth.return_value = 1200
+        pet.width = 192
+        pet.play = Mock()
+        pet._move_tick = Mock()
+        pet._start_butterfly_flight = Mock(return_value=True)
+
+        with (patch("desktop_pet.monotonic", side_effect=(20, 30, 45, 60)),
+              patch("desktop_pet.random.choice", return_value=1),
+              patch("desktop_pet.random.randint", side_effect=(25, 44))):
+            pet._begin_roam()
+            pet.play.assert_called_with("walking-right")
+            self.assertEqual(pet._move_step, 3)
+            pet._begin_roam()
+            pet.play.assert_called_with("running-right")
+            self.assertEqual(pet._move_step, 6)
+            pet._start_butterfly_flight.assert_not_called()
+
+            pet._begin_roam()
+            pet._start_butterfly_flight.assert_called_once_with()
+            self.assertEqual(pet._move_tick.call_count, 2)
+            pet.roaming = False
+            pet._begin_roam()
+            pet._start_butterfly_flight.assert_called_once_with()
+
     def test_hidden_pet_feedback_changes_state_without_showing_window(self) -> None:
         pet = DesktopPet.__new__(DesktopPet)
         pet.frames = {"idle": [object()], "running": [object()]}

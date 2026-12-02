@@ -16,16 +16,17 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 class TowerVisionTests(unittest.TestCase):
     def test_tower_enemy_detection_accepts_floating_bar_and_rejects_idle_and_result(self):
-        runner = app.TaskRunner(Mock(), Mock())
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/'enemy.png'
             with Image.open(FIXTURES/'tower-scene.png') as source:
                 image = source.convert('RGB')
             ImageDraw.Draw(image).rectangle((800, 350, 940, 354), fill=(225, 60, 55))
             image.save(path)
-            self.assertTrue(runner._tower_combat_visible(path))
+            with Image.open(path) as source:
+                self.assertTrue(enemy_health_bar_present(source))
         for label in ('scene', 'prompt', 'result'):
-            self.assertFalse(runner._tower_combat_visible(FIXTURES/f'tower-{label}.png'))
+            with Image.open(FIXTURES/f'tower-{label}.png') as source:
+                self.assertFalse(enemy_health_bar_present(source))
 
     def test_floating_enemy_bars_at_multiple_resolutions_exclude_red_art_and_hud(self):
         for width in (960, 1280, 1920, 2560):
@@ -43,6 +44,7 @@ class TowerVisionTests(unittest.TestCase):
 
     def test_provided_start_and_success_frames_at_multiple_resolutions(self):
         runner = app.TaskRunner(Mock(), Mock())
+        runner.matcher.accelerate_matching = True
         with tempfile.TemporaryDirectory() as directory:
             screen = Path(directory) / 'screen.png'
             for label in ('scene', 'prompt', 'result'):
@@ -110,40 +112,47 @@ class TowerFlowTests(unittest.TestCase):
         runner.controller.press_keys.assert_not_called()
         runner.controller.press_key.assert_not_called()
 
-    def test_no_orb_with_enemies_enters_battle_without_moving_or_pressing_f(self):
+    def test_no_orb_enters_battle_without_enemy_detection_movement_or_f(self):
         runner = self.runner()
         runner._tower_success_present = Mock(return_value=False)
         runner._tower_template_present = Mock(return_value=False)
         runner._daily_reward_orb_location = Mock(return_value=(None, None, .1))
-        runner._tower_combat_visible = Mock(return_value=True)
         runner._run_tower_battle = Mock()
         step = Mock(timeout=1200)
         runner._run_tower_challenge(step)
-        runner._run_tower_battle.assert_called_once()
+        self.assertTrue(runner._run_tower_battle.call_args.kwargs['entry_already_checked'])
+        runner._capture_for_matching.assert_called_once()
         runner.controller.press_keys.assert_not_called()
         runner.controller.press_key.assert_not_called()
 
-    def test_orb_keeps_approach_even_if_enemy_detector_matches(self):
+    def test_orb_keeps_approach_until_prompt(self):
         runner = self.runner()
         runner._tower_success_present = Mock(return_value=False)
         runner._tower_template_present = Mock(return_value=False)
         runner._daily_reward_orb_location = Mock(return_value=(960, 400, .9))
-        runner._tower_combat_visible = Mock(return_value=True)
         runner.controller.press_keys.side_effect = lambda *_: runner.stop_event.set()
         self.assertFalse(runner._approach_tower_start(FIXTURES/'tower-scene.png'))
-        runner._tower_combat_visible.assert_not_called()
         runner.controller.press_keys.assert_called_once_with(('W',), 300)
 
-    def test_cancel_during_enemy_detection_does_not_enter_battle(self):
+    def test_cancel_during_orb_detection_does_not_enter_battle(self):
         runner = self.runner()
         runner._tower_success_present = Mock(return_value=False)
         runner._tower_template_present = Mock(return_value=False)
-        runner._daily_reward_orb_location = Mock(return_value=(None, None, 0))
-        runner._tower_combat_visible = Mock(side_effect=lambda _: (runner.stop_event.set(), True)[1])
+        runner._daily_reward_orb_location = Mock(side_effect=lambda _: (runner.stop_event.set(), (None, None, 0))[1])
         runner._run_tower_battle = Mock()
         runner._run_tower_challenge(Mock(timeout=1200))
         runner._run_tower_battle.assert_not_called()
         runner.controller.press_keys.assert_not_called()
+
+    def test_battle_reuses_verified_opening_frame_when_there_was_no_orb(self):
+        runner = self.runner()
+        runner._tower_success_present = Mock(side_effect=AssertionError('initial frame already inspected'))
+        monitor = Mock(error=None)
+        monitor.poll.return_value = (True,)
+        with patch('tasks.other.BattleMonitor', return_value=monitor):
+            runner._run_tower_battle(Mock(timeout=1200), FIXTURES/'tower-scene.png', entry_already_checked=True)
+        runner._capture_for_matching.assert_not_called()
+        runner.controller.middle_click.assert_called_once()
 
     def test_missing_start_prompt_does_not_press_f_blindly(self):
         runner = self.runner()
@@ -162,8 +171,11 @@ class TowerFlowTests(unittest.TestCase):
         runner._boss_health_ratio = Mock(side_effect=AssertionError('must not inspect health'))
         runner._inspect_4c_boss_header = Mock(side_effect=AssertionError('must not inspect header'))
         monitor = Mock(error=None)
-        monitor.poll.side_effect = [(False,), (False,), (True,)]
-        with patch('tasks.other.BattleMonitor', return_value=monitor):
+        monitor.poll.side_effect = lambda: (runner.controller.press_binding.called,)
+        elapsed = [0.]
+        runner._sleep_interruptible.side_effect = lambda seconds: elapsed.__setitem__(0, elapsed[0] + seconds)
+        with (patch('tasks.other.BattleMonitor', return_value=monitor),
+              patch('tasks.other.time.monotonic', side_effect=lambda: elapsed[0])):
             runner._run_tower_battle(Mock(timeout=1200), FIXTURES / 'tower-scene.png')
         runner.controller.press_key.assert_called_once_with('3', 65)
         runner.controller.press_binding.assert_called_once_with('E', 65)

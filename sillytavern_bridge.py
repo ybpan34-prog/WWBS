@@ -115,14 +115,17 @@ class SillyTavernBridge:
             self._server.server_close()
             self._server = None
 
-    def ask(self, message: str, character: str, history: list[dict], timeout: float = 180.0) -> str:
+    def ask(self, message: str, character: str, history: list[dict], timeout: float = 180.0, *, persona: str = "") -> str:
         if self._server is None:
             raise RuntimeError("酒馆桥接服务尚未启动。")
         request_id = uuid.uuid4().hex
         pending = _Pending(queue.Queue(maxsize=1))
         with self._lock:
             self._pending[request_id] = pending
-        self._requests.put({"id": request_id, "message": message, "character": character, "history": history})
+        request = {"id": request_id, "message": message, "character": character, "history": history}
+        if persona:
+            request["persona"] = persona
+        self._requests.put(request)
         try:
             try:
                 result = pending.reply.get(timeout=timeout)

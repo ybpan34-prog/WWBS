@@ -56,6 +56,7 @@ class NewTacetZoneTests(unittest.TestCase):
                         frame.save(screen)
                         runner = app.TaskRunner(Mock(), Mock())
                         runner.matcher.templates_dir = app.TEMPLATES_DIR / 'daily'
+                        runner.matcher.accelerate_matching = True
                         runner._fast_scales = Mock(return_value=[window_scale])
                         with self.subTest(template=template, reference=reference, window=window_scale):
                             result = runner._find_new_daily_zone(screen, template)

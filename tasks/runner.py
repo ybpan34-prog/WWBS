@@ -114,24 +114,21 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
         self._weekly_observed_target = None
         self._weekly_pending_click = None
         self._weekly_click_at = 0.
-        self._diagnosis_retry_until = 0.
 
     def run_task(self, task: WeeklyTask) -> None:
-        self._diagnosis_retry_until = 0.
-        try:
-            while not self.stop_event.is_set():
-                try:
-                    return self._run_task_once(task)
-                except RuntimeError:
-                    now = time.monotonic()
-                    if self.dry_run or self.stop_event.is_set() or now <= self._diagnosis_retry_until:
-                        raise
-                    message = "疑似诊断，正在自动重试，请不要担心，无需停止任务"
-                    self.log(message)
-                    self.warning(message)
-                    self._diagnosis_retry_until = time.monotonic() + 15
-        finally:
-            self._diagnosis_retry_until = 0.
+        for attempt in range(2):
+            if self.stop_event.is_set():
+                return
+            try:
+                return self._run_task_once(task)
+            except (RuntimeError, OSError):
+                if self.stop_event.is_set():
+                    return
+                if self.dry_run or attempt:
+                    raise
+                message = f"「{task.name}」正在从当前画面重试。"
+                self.log(message)
+                self.warning(message)
 
     def _run_task_once(self, task: WeeklyTask) -> None:
         if task.template_group == 'default' and task.name == DEFAULT_GROUP_NAME:
@@ -177,6 +174,7 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
         self.log(f"完成任务: {task.name}")
 
     def _run_step(self, step: Step) -> None:
+        self.matcher.accelerate_matching = step.action in {"daily_routine", "tower_challenge"}
         if step.action == "tap":
             if self.dry_run:
                 self.log("    干运行：跳过坐标点击。")

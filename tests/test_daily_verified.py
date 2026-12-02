@@ -59,8 +59,8 @@ class DailyVerifiedTests(unittest.TestCase):
         runner._select_daily_tacet_section = Mock()
         runner._capture_size = Mock(return_value=(nav._checks.screenshot, 1920, 1080))
         runner.daily_zone_name = '落日堤屿无音区'
-        runner._locate_zone_row = Mock(side_effect=[(Mock(center=(910, 967)), None),
-                                                   (Mock(center=(910, 810)), (1720, 840))])
+        runner._locate_zone_row = Mock(side_effect=[(Mock(center=(910, 967)), None)] * 3 +
+                                                   [(Mock(center=(910, 810)), (1720, 840))])
         runner._enter_zone = Mock(return_value=True)
         runner._tap_ratio = Mock(return_value=True)
         runner._sleep_interruptible = Mock()
@@ -68,9 +68,25 @@ class DailyVerifiedTests(unittest.TestCase):
         with patch('tasks.daily_verified.Image.open') as image_open:
             image_open.return_value.__enter__.return_value = Image.new('RGB', (1920, 1080))
             self.assertTrue(nav._open_daily_tacet_field('zone_luori_diyu.png'))
-        runner.controller.wheel_at.assert_called_once_with(1747, 648, -120)
+        self.assertEqual(runner.controller.wheel_at.call_args_list, [unittest.mock.call(1747, 648, -120)] * 3)
         runner._enter_zone.assert_called_once_with('zone_luori_diyu.png')
-        self.assertEqual(runner._capture_size.call_count, 2)
+        self.assertEqual(runner._capture_size.call_count, 4)
+
+    def test_visible_lower_tacet_button_can_be_selected(self):
+        nav, runner = self.navigation()
+        runner.matcher.templates_dir = Path(__file__).parents[1] / 'templates/daily'
+        runner.matcher.accelerate_matching = True
+        runner._fast_scales = Mock(return_value=[1.])
+        fixture = Path(__file__).parent/'fixtures'/'daily-new-tacet-rows.png'
+        with tempfile.TemporaryDirectory() as tmp, Image.open(fixture) as rows:
+            frame = Image.new('RGB', (1920,1080), (25,30,35))
+            frame.paste(rows.crop((0,0,1694,230)), (0,853))
+            screen = Path(tmp)/'bottom.png'
+            frame.save(screen)
+            title, button = nav._locate_zone_row(screen, 'zone_chenxin_yu.png', 1920, 1080)
+            self.assertIsNotNone(title)
+            self.assertIsNotNone(button)
+            self.assertGreater(button[1], .88*1080)
 
     def test_full_activity_skips_tacet_selection(self):
         nav, runner = self.navigation()
@@ -298,6 +314,26 @@ class DailyVerifiedTests(unittest.TestCase):
         self.assertTrue(nav._open_activity_page())
         runner.controller.press_key.assert_not_called()
         runner.controller.tap.assert_not_called()
+
+    def test_daily_start_opens_terminal_without_recognizing_world(self):
+        for initial, expected_esc, expected_click in (('unknown', 1, 1), ('terminal', 0, 1), ('guide', 0, 0)):
+            with self.subTest(initial=initial):
+                nav, runner = self.navigation()
+                screen = [initial]
+                elapsed = [0.]
+                runner._capture_for_matching = Mock()
+                runner._sleep_interruptible = lambda seconds: elapsed.__setitem__(0, elapsed[0] + seconds)
+                nav._panel = Mock(side_effect=lambda path, label='索拉指南': label == '索拉指南' and screen[0] == 'guide')
+                nav._world = Mock(side_effect=AssertionError('Startup must not verify the overworld'))
+                nav._radio_obtained_confirmation = Mock(return_value=None)
+                runner.controller.press_key.side_effect = lambda *args: screen.__setitem__(0, 'terminal')
+                runner.controller.tap.side_effect = lambda *args: screen.__setitem__(0, 'guide')
+                with (patch('tasks.daily_checks.time.monotonic', side_effect=lambda: elapsed[0]),
+                      patch('tasks.daily_verified.terminal_target', side_effect=lambda *args: (900, 700) if screen[0] == 'terminal' else None)):
+                    self.assertTrue(nav._open_terminal_destination('索拉指南', open_terminal_directly=True))
+                self.assertEqual(runner.controller.press_key.call_count, expected_esc)
+                self.assertEqual(runner.controller.tap.call_count, expected_click)
+                nav._world.assert_not_called()
 
     def test_activity_claims_reported_rows_then_visible_chest_and_closes(self):
         nav, runner = self.navigation()

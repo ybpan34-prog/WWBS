@@ -11,6 +11,26 @@ from image_matcher import TemplateMatcher, _fft_convolve_valid
 
 
 class ImageMatcherTests(unittest.TestCase):
+    def test_accelerated_match_reloads_replaced_capture(self):
+        rng = np.random.default_rng(137)
+        patch = Image.fromarray(rng.integers(0, 256, size=(25, 36), dtype=np.uint8))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            templates = root/'daily'
+            templates.mkdir()
+            patch.save(templates/'prompt.png')
+            screen = root/'screen.png'
+            matcher = TemplateMatcher(templates)
+            matcher.accelerate_matching = True
+            for i, point in enumerate(((25, 40), (121, 70))):
+                frame = Image.new('L', (250, 130), 20)
+                frame.paste(patch, point)
+                next_frame = root/f'frame-{i}.png'
+                frame.save(next_frame)
+                next_frame.replace(screen)
+                match = matcher.find_fast(screen, 'prompt.png', threshold=.99)
+                self.assertEqual((match.x, match.y), point)
+
     def test_fast_match_supports_cropped_search_region_and_returns_full_coordinates(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

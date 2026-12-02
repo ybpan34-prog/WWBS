@@ -1,4 +1,7 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import Mock, patch
 
 from PIL import Image, ImageDraw
@@ -8,7 +11,7 @@ from tasks.models import TaskNeedsReview
 from tasks.runner import TaskRunner
 from tasks.second_solaris import (
     AcademyFrame, EndingCheckpoint, FestivalRoute, RewardReview, _overview_action, academy_page,
-    playable_action, schedule_action,
+    playable_action, run_second_solaris, schedule_action,
 )
 
 
@@ -53,12 +56,53 @@ class SecondSolarisTests(unittest.TestCase):
         warning = Mock()
         runner = TaskRunner(Mock(), Mock(), dry_run=False, warning=warning)
         task = Mock()
-        with patch.object(runner, '_run_task_once', side_effect=TaskNeedsReview('停在学院地图')) as run:
-            with self.assertRaisesRegex(TaskNeedsReview, '停在学院地图'):
+        task.name = '第二索拉'
+        with patch.object(runner, '_run_task_once', side_effect=[
+                TaskNeedsReview('停在学院地图'), TaskNeedsReview('仍停在学院地图')]) as run:
+            with self.assertRaisesRegex(TaskNeedsReview, '仍停在学院地图'):
                 runner.run_task(task)
         self.assertEqual(run.call_count, 2)
-        warning.assert_called_once_with('疑似诊断，正在自动重试，请不要担心，无需停止任务')
-        self.assertEqual(runner._diagnosis_retry_until, 0.)
+        self.assertTrue(all(args == (task,) for args, _ in run.call_args_list))
+        warning.assert_called_once_with('「第二索拉」正在从当前画面重试。')
+
+    def test_runner_returns_on_successful_retry(self):
+        runner = TaskRunner(Mock(), Mock(), dry_run=False)
+        task = Mock()
+        with patch.object(runner, '_run_task_once', side_effect=[OSError('截图被占用'), None]) as run:
+            runner.run_task(task)
+        self.assertEqual(run.call_count, 2)
+
+    def test_tutorial_clicks_only_the_glowing_outline_and_immediately_reads_next_frame(self):
+        image = Image.new('RGB', (1920, 1080), '#191e30')
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((650, 310, 1400, 391), fill='white')
+        draw.rectangle((1060, 588, 1299, 719), outline='#ffe6a0', width=9)
+        instruction = ('请点击高亮区域继续', 780, 335)
+        expected = (1180, 654)
+        self.assertEqual(frame(instruction, image=image).tutorial_highlight(), expected)
+        self.assertFalse(frame(('学院地图', 780, 335), image=image).tutorial_instruction())
+        runner = Mock(dry_run=False, stop_event=Event())
+
+        with TemporaryDirectory() as folder:
+            screenshot = Path(folder)/'academy.png'
+            image.save(screenshot)
+
+            def capture(*_args, **_kwargs):
+                if runner._capture_for_matching.call_count == 3:
+                    runner.stop_event.set()
+                    return False
+                return True
+
+            runner._capture_for_matching.side_effect = capture
+            with (patch('tasks.second_solaris.SCREENSHOT', screenshot),
+                  patch('tasks.second_solaris.WindowsOcr') as ocr,
+                  patch.object(runner.stop_event, 'wait', wraps=runner.stop_event.wait) as wait):
+                ocr.return_value.recognize.return_value = frame(instruction).lines
+                runner.controller.tap.side_effect = lambda *_args, **_kwargs: wait.assert_not_called()
+                run_second_solaris(runner)
+                self.assertEqual(wait.call_count, 2)
+        runner.controller.tap.assert_called_once_with(*expected, precise=True, verify_bounds=True)
+        self.assertEqual(runner._capture_for_matching.call_count, 3)
 
     def test_calendar_handles_date_joined_to_the_weekday(self):
         self.assertEqual(frame(('010/28周一', 72, 60)).date(), (10, 28))

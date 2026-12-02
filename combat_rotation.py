@@ -46,6 +46,7 @@ SLOT_NAMES = {1: "一号位", 2: "二号位", 3: "三号位"}
 MAX_PRESET_NAME = 64
 PERIODIC_ACTIONS = frozenset({"skill", "ultimate", "echo"})
 COUNTED_CASTS = {"skill_count": "skill", "ultimate_count": "ultimate"}
+WINDUP_ACTIONS = PERIODIC_ACTIONS | COUNTED_CASTS.keys() | {"skill_hold", "heavy_count", "heavy_seconds"}
 SWITCH_ACTIONS = {"switch_1": 1, "switch_2": 2, "switch_3": 3}
 
 
@@ -301,7 +302,7 @@ class RotationClock:
     MODULE_GAP = .3
 
     def __init__(self, modules, started, attack_interval=0.15, slot_times=None, background_idle=False,
-                 slot_order=None):
+                 slot_order=None, *, module_windup=0.):
         self.modules = deepcopy(modules)
         if not modules:
             raise ValueError("战斗轴不能为空")
@@ -331,6 +332,9 @@ class RotationClock:
         self.cast_ready_at = started
         self.module_ready_at = started
         self.in_ordered_pass = True
+        self.module_windup = module_windup
+        self.module_gap = 0. if module_windup else self.MODULE_GAP
+        self._pending_windup = None
 
     def _next_slot(self, now):
         for distance in range(1, len(self.slots)+1):
@@ -350,6 +354,7 @@ class RotationClock:
         self.next_attack = now
         self.cast_ready_at = now
         self.in_ordered_pass = True
+        self._pending_windup = None
 
     def switch_to(self, slot, now):
         if slot != self.slot:
@@ -367,16 +372,28 @@ class RotationClock:
             _, deadline = self.active
             if item["kind"] in {"wait", "attack_seconds"}:
                 if item["kind"] == "attack_seconds" and self.module_ready_at > deadline:
-                    self.module_ready_at = max(self.module_ready_at, now + self.MODULE_GAP)
+                    self.module_ready_at = max(self.module_ready_at, now + self.module_gap)
                     return
                 now = max(now, deadline)
             elif self.remaining > 0:
                 return
-        self.module_ready_at = now + self.MODULE_GAP
+        self.module_ready_at = now + self.module_gap
         # The new spacing should not eat the time allotted to the first pass.
         # Recurring casts still respect the configured visit deadline.
         if self.in_ordered_pass:
-            self.visit_deadline += self.MODULE_GAP
+            self.visit_deadline += self.module_gap
+
+    def _windup_pending(self, item, now):
+        if not self.module_windup or item['kind'] not in WINDUP_ACTIONS:
+            return False
+        if self._pending_windup is None or self._pending_windup[0] != item['id']:
+            self._pending_windup = (item['id'], now + self.module_windup)
+            if self.in_ordered_pass:
+                self.visit_deadline += self.module_windup
+        if now < self._pending_windup[1]:
+            return True
+        self._pending_windup = None
+        return False
 
     def has_following_wait(self, now):
         if self.active and self.active[0]['kind'] in COUNTED_CASTS and self.remaining > 0:
@@ -437,12 +454,16 @@ class RotationClock:
             self.active = None
         while self.cursor < len(column):
             item = column[self.cursor]
-            self.cursor += 1
             kind = item["kind"]
             if kind == "idle_attack":
+                self.cursor += 1
                 continue
             if now - self.last_run[item["id"]] < float(item["interval"]):
+                self.cursor += 1
                 continue
+            if self._windup_pending(item, now):
+                return {"kind": "windup", "module": item}
+            self.cursor += 1
             self.last_run[item["id"]] = now
             if kind in COUNTED_CASTS:
                 self.active = (item, self.visit_deadline)
@@ -466,6 +487,8 @@ class RotationClock:
         for item in column:
             if (item["kind"] in PERIODIC_ACTIONS
                     and now - self.last_run[item["id"]] >= float(item["interval"])):
+                if self._windup_pending(item, now):
+                    return {"kind": "windup", "module": item}
                 self.last_run[item["id"]] = now
                 return {"kind": item["kind"], "module": item}
         idle = next((m for m in column if m["kind"] == "idle_attack"), None)

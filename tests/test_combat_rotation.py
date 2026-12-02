@@ -16,6 +16,36 @@ class RotationTests(unittest.TestCase):
     def clock(self, modules, duration=5):
         return RotationClock(modules, 0, slot_times={str(n): duration for n in (1, 2, 3)})
 
+    def test_only_casts_and_heavies_have_a_combat_windup(self):
+        for kind, expected in (('skill','skill'), ('skill_hold','skill_hold'), ('ultimate','ultimate'),
+                               ('echo','echo'), ('heavy_count','hold_left'), ('heavy_seconds','heavy_seconds')):
+            with self.subTest(kind=kind):
+                clock = RotationClock([new_module(kind)], 0, module_windup=.3)
+                self.assertEqual(clock.next_action(0)['kind'], 'select_slot')
+                self.assertEqual(clock.next_action(.01)['kind'], 'windup')
+                self.assertEqual(clock.next_action(.30)['kind'], 'windup')
+                self.assertEqual(clock.next_action(.32)['kind'], expected)
+        for kind, expected in (('attack_count','left_click'), ('attack_seconds','left_click'),
+                               ('jump','jump'), ('dodge','dodge'), ('switch_2','switch_2'), ('wait','wait')):
+            with self.subTest(kind=kind):
+                clock = RotationClock([new_module(kind)], 0, module_windup=.3)
+                self.assertEqual(clock.next_action(0)['kind'], 'select_slot')
+                self.assertEqual(clock.next_action(.01)['kind'], expected)
+
+    def test_wait_starts_after_the_cast_and_keeps_its_configured_duration(self):
+        wait = new_module('wait')
+        wait['value'] = .5
+        clock = RotationClock([new_module('skill'), wait, new_module('attack_count')], 0, module_windup=.3)
+        clock.next_action(0)
+        self.assertEqual(clock.next_action(.01)['kind'], 'windup')
+        cast = clock.next_action(.32)
+        clock.finish_module_action(cast['module'], .32)
+        action = clock.next_action(.33)
+        self.assertEqual(action['kind'], 'wait')
+        clock.finish_module_action(action['module'], .33)
+        self.assertIsNone(clock.next_action(.82))
+        self.assertEqual(clock.next_action(.84)['kind'], 'left_click')
+
     def test_expired_visits_follow_explicit_two_character_loop(self):
         clock = self.clock([new_module("wait", 1), new_module("switch_3", 1),
                             new_module("jump", 2), new_module("wait", 3),

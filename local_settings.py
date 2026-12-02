@@ -24,6 +24,7 @@ SETTINGS = {
     'ui-settings.json': '快捷任务顺序', 'app-settings.json': '任务次数与关机设置',
     'cartethyia-agent-settings.json': '桌宠连接设置', 'weekly_tasks.json': '任务配置',
     'pet-chat-history.json': '桌宠聊天记录', 'aemeath-language-state.json': '桌宠语言状态',
+    'shouanren-persona-state.json': '守岸人语言状态',
     'connection-settings.json': '窗口、分辨率与设备连接',
     'rain-settings.json': 'Boss战自动播放雨爱（雨量、清晰度与音量）',
 }
@@ -222,11 +223,11 @@ def convert_settings(name: str, raw):
             if key in data:
                 data[key] = ClientWindowController.normalize_input_binding(str(data[key]))
     elif name == 'theme-settings.json':
-        if data.get('theme') not in {'simple', 'daniya', 'aemeath', 'jingran', 'cartethyia'}:
+        if data.get('theme') not in {'simple', 'daniya', 'aemeath', 'jingran', 'cartethyia', 'xiuan'}:
             raise ValueError('无法识别原版本的主题')
         data.update(explicit=True, source='theme-picker')
     elif name == 'pet-settings.json':
-        if data.get('pet') not in {'daniya', 'aemeath', 'jingran', 'cartethyia'}:
+        if data.get('pet') not in {'daniya', 'aemeath', 'jingran', 'cartethyia', 'xiuan'}:
             raise ValueError('无法识别原版本的桌宠')
     elif name == 'pet-display-settings.json' and 'percent' in data:
         value = float(str(data['percent']).rstrip('%'))

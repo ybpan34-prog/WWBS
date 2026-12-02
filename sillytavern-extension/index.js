@@ -29,6 +29,7 @@ function quietPrompt(request) {
     return `这是从桌宠窗口转来的当前对话。请保持当前角色卡、角色故事、世界书及本会话的既定事实。\n` +
         `只回答用户最后一句，不能编造当前身份、学校、经历、人物关系或剧情事件。\n` +
         `若角色卡与下列桌宠短期对话冲突，以角色卡为准。只输出角色说出的中文台词，一至三句，不要动作描写或解释。\n` +
+        (typeof request.persona === 'string' && request.persona ? `桌宠当前人格与语气：\n${request.persona}\n` : '') +
         (history ? `桌宠最近对话：\n${history}\n` : '') +
         `用户最后一句：${request.message}`;
 }

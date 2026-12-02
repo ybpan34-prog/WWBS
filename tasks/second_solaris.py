@@ -67,6 +67,46 @@ class AcademyFrame(EntranceFrame):
         banner = self.patch(.52, .34, .44, .24).min(axis=-1)
         return (banner > 220).mean(axis=1).max() > .55
 
+    def tutorial_instruction(self):
+        if self.timed_commission_guide():
+            return '特别委托引导'
+        for row in self.rows((.03, .04, .98, .97)):
+            text = normalized(row.text)
+            if any(cue in text for cue in (
+                    '点击发光', '点击高亮', '点击亮起', '点击闪烁', '点击框内',
+                    '点击框选', '可快速前往学院商店', '可快速规划接下来一周')):
+                return text
+        return ''
+
+    def tutorial_highlight(self):
+        # Find a luminous outline with a darker interior, rather than a filled prompt.
+        pixels = np.asarray(self.image.resize((640, 360), Image.Resampling.BILINEAR))
+        red, green, blue = np.moveaxis(pixels, -1, 0)
+        bright = (pixels.min(axis=-1) >= 192) | (
+            (red >= 224) & (green >= 175) & (red > blue))
+        mask = cv2.morphologyEx(bright.astype(np.uint8), cv2.MORPH_CLOSE,
+                                np.ones((3, 3), np.uint8))
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        candidates = []
+        for contour in contours:
+            x, y, w, h = cv2.boundingRect(contour)
+            if not (3 <= x and x+w <= 637 and 3 <= y and y+h <= 357
+                    and 18 <= w <= 488 and 13 <= h <= 256):
+                continue
+            rim = bright[y:y+h, x:x+w]
+            coverage = min(rim[:4].any(axis=0).mean(), rim[-4:].any(axis=0).mean(),
+                           rim[:, :4].any(axis=1).mean(), rim[:, -4:].any(axis=1).mean())
+            inside = rim[4:-4, 4:-4].mean()
+            surround = (bright[y-3:y, x:x+w].mean() + bright[y+h:y+h+3, x:x+w].mean()
+                        + bright[y:y+h, x-3:x].mean() + bright[y:y+h, x+w:x+w+3].mean()) / 4
+            if coverage >= .70 and inside <= .55 and surround <= .38:
+                candidates.append((coverage - inside*.35 - surround*.4, x+w/2, y+h/2))
+        candidates.sort(reverse=True)
+        if not candidates or (len(candidates) > 1 and candidates[0][0]-candidates[1][0] < .07):
+            return None
+        _, x, y = candidates[0]
+        return self.point(x/640, y/360)
+
     def rows(self, region):
         for line in self.lines:
             words = [
@@ -1282,7 +1322,8 @@ def run_second_solaris(runner):
     interrupted_clicks = 0
     ceremony_draw_done = False
     skip_reminder_handled = False
-    guide_since = None
+    active_guide = False
+    clicked_guide = None
     try:
         while not runner.stop_event.is_set():
             if runner._capture_for_matching(SCREENSHOT, loading=True) is False:
@@ -1294,21 +1335,36 @@ def run_second_solaris(runner):
                 image = source.convert('RGB')
             lines = ocr.recognize(SCREENSHOT, cancelled=runner.stop_event.is_set)
             frame = AcademyFrame(image, lines)
-            if not runner.dry_run and frame.timed_commission_guide():
-                if guide_since is None:
-                    guide_since = time.monotonic()
-                    runner.log('    第二索拉：等待特别委托引导倒计时结束。')
+            instruction = frame.tutorial_instruction()
+            if instruction and not runner.dry_run:
+                if not active_guide:
+                    active_guide = True
+                    missing_since = time.monotonic()
+                point = frame.tutorial_highlight()
+                if point is not None and not (
+                        clicked_guide and instruction == clicked_guide[0]
+                        and abs(point[0]-clicked_guide[1][0]) <= image.width*.015
+                        and abs(point[1]-clicked_guide[1][1]) <= image.height*.015):
+                    if runner.stop_event.is_set():
+                        return
+                    try:
+                        runner.controller.tap(*point, precise=True, verify_bounds=True)
+                    except ClickTargetChanged:
+                        pass
+                    else:
+                        clicked_guide = instruction, point
+                        missing_since = time.monotonic()
+                        unknown_since = None
+                        previous_unknown = None
+                        action_history.clear()
+                        runner.log('    第二索拉：点击教程发光框。')
+                        continue
+                if time.monotonic()-missing_since >= 15:
+                    raise TaskNeedsReview('第二索拉教程仍未推进，请查看当前发光框。')
                 runner.stop_event.wait(POLL_INTERVAL)
                 continue
-            if guide_since is not None:
-                now = time.monotonic()
-                if runner._diagnosis_retry_until > guide_since:
-                    runner._diagnosis_retry_until += now - guide_since
-                guide_since = None
-                missing_since = now
-                unknown_since = None
-                previous_unknown = None
-                action_history.clear()
+            active_guide = False
+            clicked_guide = None
             page = academy_page(frame)
             if page is None and frame.find('继续旅程', '开始新学期', region=(.57, .51, .99, .99)):
                 controls = crop_ocr(ocr, frame, status_path, runner.stop_event.is_set, (.75, .49, .99, .93))
@@ -1471,8 +1527,6 @@ def run_second_solaris(runner):
                         missing_since = now
                     previous_unknown = sample
                 timeout = 50 if page in ('行动结算', '学院剧情') else 15
-                if page == '学院地图' and now < runner._diagnosis_retry_until:
-                    timeout = 8
                 if now-missing_since >= timeout:
                     if page == '学院地图' and festival_map(frame):
                         raise TaskNeedsReview('校庆地图未找到其他可识别的入口，已保留当前画面。')

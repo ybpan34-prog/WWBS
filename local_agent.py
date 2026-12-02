@@ -339,12 +339,16 @@ class LocalCartethyiaAgent:
         character_name: str = "卡提希娅",
         fallback_reply: Callable[[str], str] | None = None,
         bridge: SillyTavernBridge | None = None,
+        persona_context: Callable[[str], str] | None = None,
+        reply_filter: Callable[[str], bool] | None = None,
     ) -> None:
         self.config = config
         self.persona_prompt = persona_prompt
         self.character_name = character_name
         self.fallback_reply = fallback_reply
         self.bridge = bridge
+        self.persona_context = persona_context
+        self.reply_filter = reply_filter
         self.history: deque[dict[str, str]] = deque(maxlen=6)
 
     def update_config(self, config: LocalAgentConfig) -> None:
@@ -357,9 +361,11 @@ class LocalCartethyiaAgent:
         suffix = "/chat/completions" if config.provider != "ollama" else "/api/chat"
         return service_base(config) + suffix
 
-    def _system_prompt(self) -> str:
+    def _system_prompt(self, context: str = "") -> str:
+        context_block = f"{context}\n\n" if context else ""
         return (
             f"{self.persona_prompt}\n\n"
+            f"{context_block}"
             f"你正在 wwbs 的{self.character_name}桌宠中与用户交谈。"
             "回复控制在一至三句、八十个汉字以内，直接回答，不展示思考过程。"
             "第一句必须直接回应用户最后一句表达的事情或情绪，不得凭空改换话题，"
@@ -383,17 +389,21 @@ class LocalCartethyiaAgent:
             return routed
         if not config.enabled:
             raise RuntimeError("桌宠 Agent 尚未启用。")
+        context = self.persona_context(message) if self.persona_context else ""
         if config.provider == "sillytavern":
             if self.bridge is None:
                 raise RuntimeError("酒馆桥接服务尚未启动。")
-            result = AgentReply(self.bridge.ask(message, self.character_name, list(self.history), timeout))
+            profile = {"persona": self._system_prompt(context)} if self.persona_context else {}
+            result = AgentReply(self.bridge.ask(message, self.character_name, list(self.history), timeout, **profile))
+            if self.reply_filter and not self.reply_filter(result.text) and self.fallback_reply:
+                result = AgentReply(self.fallback_reply(message))
             if self.config == config:
                 self.history.append({"role": "user", "content": message})
                 self.history.append({"role": "assistant", "content": result.text})
             return result
         if not config.model:
             raise RuntimeError("请先在设置中选择模型。")
-        messages = [{"role": "system", "content": self._system_prompt()}]
+        messages = [{"role": "system", "content": self._system_prompt(context)}]
         messages.extend(self.history)
         # Qwen3 model variants also recognize the prompt-level switch even when
         # an Ollama build ignores the top-level ``think: false`` option.
@@ -459,7 +469,8 @@ class LocalCartethyiaAgent:
         # Explicit commands have already returned through ``direct_command``;
         # model chat is always text-only and can never invoke a tool.
         result = AgentReply(result.text)
-        if _looks_like_internal_reasoning(result.text, message) and self.fallback_reply is not None:
+        rejected = self.reply_filter is not None and not self.reply_filter(result.text)
+        if (rejected or _looks_like_internal_reasoning(result.text, message)) and self.fallback_reply is not None:
             result = AgentReply(self.fallback_reply(message).strip() or "我在听。")
         if self.config == config:
             self.history.append({"role": "user", "content": message})

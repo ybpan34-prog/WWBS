@@ -7,7 +7,6 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from boss_rain import boss_bar_present
 from combat_rotation import BattleMonitor, IdleAttackWorker, RotationClock, SLOT_NAMES
 from combat_vision import enemy_health_bar_present
 from image_matcher import TemplateMatcher, _match_single_scale_gray
@@ -68,39 +67,33 @@ class OtherTask:
         return (self._tower_template_present(screenshot, "success_title.png", (.35, .18, .65, .40))
                 and self._tower_template_present(screenshot, "confirm_score.png", (.35, .76, .66, .94)))
 
-    def _tower_combat_visible(self, screenshot: Path) -> bool:
-        with Image.open(screenshot) as image:
-            return boss_bar_present(image) or enemy_health_bar_present(image)
-
-    def _approach_tower_start(self, screenshot: Path) -> bool:
-        """Start at the orb, or resume a battle when enemies are already visible."""
+    def _approach_tower_start(self, screenshot: Path) -> str | None:
+        """Return whether the opening frame or a confirmed prompt started combat."""
         deadline = time.monotonic() + 45
         while not self.stop_event.is_set() and time.monotonic() < deadline:
             self._capture_for_matching(screenshot)
             if self._tower_success_present(screenshot):
                 self.log("    已显示深塔挑战成功，保持结算界面。")
-                return False
+                return None
             if self._tower_template_present(screenshot, "start_prompt.png", (.50, .32, .95, .75)):
                 if self.stop_event.is_set():
-                    return False
+                    return None
                 self.controller.release_keys()
                 self.controller.press_key("F", 100)
                 self.log("    已识别“开始挑战”，按 F 开始深塔挑战。")
-                return not self.stop_event.is_set()
+                return None if self.stop_event.is_set() else 'prompt'
             target_x, _target_y, _confidence = self._daily_reward_orb_location(screenshot)
-            if target_x is None and self._tower_combat_visible(screenshot):
-                if self.stop_event.is_set():
-                    return False
-                self.controller.release_keys()
-                self.log("    未发现光球，已识别敌方血条，直接进入深塔战斗。")
-                return True
             if self.stop_event.is_set():
-                return False
+                return None
+            if target_x is None:
+                self.controller.release_keys()
+                self.log("    未发现挑战光球，直接开始自动战斗。")
+                return 'current_frame'
             self._step_toward_challenge_orb(screenshot, target_x)
             self._sleep_interruptible(.08)
         if self.stop_event.is_set():
-            return False
-        raise RuntimeError("未识别到深塔开始提示或敌方血条，请从塔内光球前或已出现怪物的战斗画面启动。")
+            return None
+        raise RuntimeError("发现挑战光球，但未识别到开始提示。请靠近光球后重试。")
 
     def _step_toward_challenge_orb(self, screenshot, target_x):
         with Image.open(screenshot) as source:
@@ -117,16 +110,18 @@ class OtherTask:
         if any(not hasattr(self.controller, name) for name in required):
             raise RuntimeError("深塔挑战目前只支持 PC 客户端窗口。")
         if self.dry_run:
-            self.log("    干运行：靠近光球并识别开始挑战后按 F；无光球且检测到敌方血条时直接战斗，持续至挑战成功。")
+            self.log("    干运行：有光球时靠近并等待开始提示，无光球时直接执行战斗排轴。")
             return
         screenshot = APP_DIR / "_runtime_screenshot.png"
         try:
-            if self._approach_tower_start(screenshot):
-                self._run_tower_battle(step, screenshot)
+            entry = self._approach_tower_start(screenshot)
+            if entry and not self.stop_event.is_set():
+                self._run_tower_battle(step, screenshot, entry_already_checked=entry == 'current_frame')
         finally:
             self.controller.release_keys()
 
-    def _run_tower_battle(self, step: Step, screenshot: Path, *, mode="tower", end_check=None) -> None:
+    def _run_tower_battle(self, step: Step, screenshot: Path, *, mode="tower", end_check=None,
+                          entry_already_checked=False) -> None:
         end_check = end_check or self._tower_success_present
         name = "深塔" if mode == "tower" else "凝素领域"
         modules = self.rotation_presets.get(mode, self.rotation_modules)
@@ -147,7 +142,7 @@ class OtherTask:
             def inspect():
                 self._capture_for_matching(screenshot)
                 return end_check(screenshot)
-            initial = inspect()
+            initial = False if entry_already_checked else inspect()
             if initial:
                 self.log("    已识别挑战成功，停止操作并保持结算界面。")
                 return
@@ -156,7 +151,8 @@ class OtherTask:
                 self.controller.left_click()
             rotation = RotationClock(modules, time.monotonic(), self.MAIN_ATTACK_CLICK_INTERVAL,
                                      self.rotation_times.get(mode), background_idle=True,
-                                     slot_order=self.rotation_orders.get(mode))
+                                     slot_order=self.rotation_orders.get(mode),
+                                     module_windup=.3 if mode == "tower" else 0.)
             monitor = BattleMonitor(inspect, initial, self.stop_event)
             deadline = time.monotonic() + max(180, step.timeout)
             checked_at = 0.0
@@ -988,7 +984,7 @@ class OtherTask:
 
             rotation = RotationClock(modules, time.monotonic(), self.MAIN_ATTACK_CLICK_INTERVAL,
                                      self.rotation_times.get("daily"), background_idle=True,
-                                     slot_order=self.rotation_orders.get("daily"))
+                                     slot_order=self.rotation_orders.get("daily"), module_windup=.3)
             if first_slot_ready:
                 rotation.needs_select = False
             monitor = BattleMonitor(inspect, True, self.stop_event)
