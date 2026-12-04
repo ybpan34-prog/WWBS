@@ -79,6 +79,7 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
         warning=None,
         daily_orb_confidence=.45,
         weekly_test_mode: bool = False,
+        rotation_feedback=None,
     ):
         self.controller = controller
         self.log = log
@@ -99,6 +100,9 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
         self.rotation_presets = rotation_presets or {}
         self.rotation_times = rotation_times or {}
         self.rotation_orders = rotation_orders or {}
+        self.rotation_feedback = rotation_feedback
+        self._rotation_feedback_value = None
+        self._rotation_feedback_at = 0.
         self._rotation_slot = 1
         self._rotation_end_check = None
         self._rotation_battle_finished = False
@@ -114,6 +118,20 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
         self._weekly_observed_target = None
         self._weekly_pending_click = None
         self._weekly_click_at = 0.
+
+    def _show_rotation_module(self, mode, module_id, *, between_actions=False):
+        if mode is None or self.rotation_feedback is None:
+            return
+        now = time.monotonic()
+        # Let short actions survive several UI refreshes between scheduled actions.
+        if between_actions and now - self._rotation_feedback_at < .18:
+            return
+        if module_id is not None:
+            self._rotation_feedback_at = now
+        value = (mode, module_id) if module_id is not None else None
+        if value != self._rotation_feedback_value:
+            self._rotation_feedback_value = value
+            self.rotation_feedback(mode, module_id)
 
     def run_task(self, task: WeeklyTask) -> None:
         for attempt in range(2):
@@ -225,9 +243,6 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
             run_forgery_challenge(self, step)
         elif step.action == "story_skip":
             run_story_skip(self)
-        elif step.action == "lahai_blocks":
-            from tasks.lahai import run_lahai
-            run_lahai(self)
         elif step.action == "second_solaris":
             from tasks.second_solaris import run_second_solaris
             run_second_solaris(self)

@@ -52,7 +52,10 @@ class ConfigStore:
         raw = json.loads(self.path.read_text(encoding="utf-8"))
         tasks = []
         for item in raw.get("tasks", []):
-            steps = [Step(**step) for step in item.get("steps", [])]
+            saved_steps = item.get("steps", [])
+            steps = [Step(**step) for step in saved_steps if step.get("action") != "lahai_blocks"]
+            if saved_steps and not steps:
+                continue
             tasks.append(
                 WeeklyTask(
                     name=item["name"],

@@ -112,7 +112,7 @@ TEMPLATES_DIR = APP_DIR / "templates"
 DEFAULT_GROUP_KEY = "default"
 APP_ICON = APP_DIR / "wwbs.ico"
 APP_VERSION = "1.6.6"
-APP_BUILD = 2
+APP_BUILD = 3
 COMBAT_PRESETS_CONFIG = (Path(sys.executable).resolve().parent
                          if getattr(sys, "frozen", False) else APP_DIR) / "combat-presets.json"
 RUN_NOTICE_DIR = APP_DIR / "assets" / "run-notice"
@@ -2830,7 +2830,7 @@ class App:
     @staticmethod
     def _normalize_start_action_order(saved) -> list[str]:
         defaults = ["weekly_rewards", "daily", "combat_4c_custom", "boss_challenge", "forgery", "tower",
-                    "lahai_blocks", "second_solaris"]
+                    "second_solaris"]
         if not isinstance(saved, list):
             return defaults
         ordered = []
@@ -2895,7 +2895,8 @@ class App:
             command()
 
     def _make_start_action_card(self, parent: Frame, key: str, title: str, detail: str,
-                                command, notice_key: str, with_zone: bool = False, controls=()):
+                                command, notice_key: str, with_zone: bool = False, controls=(), *,
+                                warning_text: str = ""):
         if with_zone:
             controls = (("", self.daily_zone, DAILY_ZONE_NAMES, self._save_daily_zone),)
         title_line = tkfont.Font(root=self.root, family=FONT_FAMILY, size=11,
@@ -2940,6 +2941,7 @@ class App:
             control_rows.append((label, variable, values, widget, window))
 
         def draw(state: str = "default") -> None:
+            nonlocal height
             card.delete("shape")
             width = max(180, card.winfo_width())
             if getattr(card, "_drag_started", False):
@@ -2960,8 +2962,18 @@ class App:
                                  fill=COLORS["muted"], outline="", tags="shape")
             card.create_text(51, 25, text=title, anchor="w", fill=COLORS["text"],
                              width=max(130, width - 145), font=(FONT_FAMILY, 11, "bold"), tags="shape")
-            card.create_text(51, 49, text=detail, anchor="w", fill=COLORS["muted"],
-                             width=max(130, width - 145), font=(FONT_FAMILY, 9), tags="shape")
+            description = card.create_text(51, 49, text=detail, anchor="w", fill=COLORS["muted"],
+                                           width=max(130, width - 145), font=(FONT_FAMILY, 9), tags="shape")
+            if warning_text:
+                warning = card.create_text(51, card.bbox(description)[3] + 4, text=warning_text,
+                                           anchor="nw", fill=COLORS["danger"], width=max(130, width - 72),
+                                           font=(FONT_FAMILY, 9), tags="shape")
+                required = max(header_height, card.bbox(warning)[3] + 12)
+                if required != height:
+                    height = required
+                    card.configure(height=height)
+                    draw(state)
+                    return
             card.create_oval(width - 72, 23, width - 50, 45,
                              outline=COLORS["muted"], width=1, tags="shape")
             card.create_text(width - 61, 34, text="?", fill=COLORS["muted"],
@@ -3368,12 +3380,9 @@ class App:
                                      controls=(("关卡", self.forgery_target, FORGERY_ZONES, lambda *_: None),
                                                ("次数", self.forgery_count, None, lambda *_: None)))
         self._make_start_action_card(
-            action_list, "lahai_blocks", "拉海洛方块·逆转",
-            "从活动页开始，完成七关的简单和困难", self._start_lahai_blocks, "",
-        )
-        self._make_start_action_card(
             action_list, "second_solaris", "第二索拉：未名之梦",
             "从学院活动页或已有存档继续，推进学年并领取限时奖励", self._start_second_solaris, "",
+            warning_text="由于流程过长，很多情况只能半自动（请见谅!!）",
         )
         self._repack_start_action_cards()
         Label(left, text="提示：将鼠标放在无音区或键位上滚动滚轮，可快速切换选项。",
@@ -4225,6 +4234,27 @@ class App:
                 self._rotation_refreshing_times = False
         for item in preset["modules"]:
             self._rotation_make_card(item)
+        self._rotation_highlighted_card = None
+        self._rotation_refresh_progress()
+
+    def _rotation_refresh_progress(self) -> None:
+        card = None
+        progress = getattr(self, "_rotation_progress", None)
+        cards = getattr(self, "_rotation_cards", {})
+        if progress is not None and cards:
+            event, running_preset, module_id = progress
+            if event is self.stop_event and not event.is_set() and module_id in cards:
+                displayed = self._rotation_current_preset()
+                if all(displayed[key] == running_preset[key]
+                       for key in ("id", "modules", "slot_times", "slot_order")):
+                    card = cards[module_id]
+        previous = getattr(self, "_rotation_highlighted_card", None)
+        if previous is card:
+            return
+        self._rotation_highlighted_card = card
+        for changed in (previous, card):
+            if changed is not None and changed.winfo_exists():
+                changed._draw_rotation_progress()
 
     def _rotation_drop(self, module_id, slot, index):
         if not self._rotation_save():
@@ -4273,16 +4303,19 @@ class App:
 
         def paint(target, width, height, hover=False, placeholder=False):
             target.delete("all")
+            active = target is card and getattr(self, "_rotation_highlighted_card", None) is card
             self._paint_rounded_card(target, 1, 1, width-2, height-2, 14,
-                                     COLORS["primary"] if hover else COLORS["line_soft"])
-            self._paint_rounded_card(target, 2, 2, width-3, height-3, 13, COLORS["panel_alt"])
+                                     COLORS["primary"] if hover or active else COLORS["line_soft"])
+            inset = 4 if active else 2
+            self._paint_rounded_card(target, inset, inset, width-inset-1, height-inset-1,
+                                     15-inset, COLORS["panel_alt"])
             if placeholder:
                 target.create_text(width/2, height/2, text="拖动中", fill=COLORS["muted"])
                 return
             for y in (25, 31, 37):
                 target.create_oval(17, y, 20, y+3, fill=COLORS["muted"], outline="")
             target.create_text(36, 16, text=title, anchor="nw", width=max(60, width-102),
-                               font=title_font, fill=COLORS["text"], tags="title")
+                               font=title_font, fill=COLORS["primary"] if active else COLORS["text"], tags="title")
             title_bottom = target.bbox("title")[3]
             target.create_text(36, title_bottom+4, text=detail, anchor="nw", width=max(60, width-82),
                                font=detail_font, fill=COLORS["muted"], tags="detail")
@@ -4407,6 +4440,7 @@ class App:
         card.bind("<Enter>", lambda _event: draw(True))
         card.bind("<Leave>", lambda _event: draw())
         card._paint_preview = paint
+        card._draw_rotation_progress = draw
         card.bind("<Motion>", lambda event: card.configure(cursor="hand2" if event.x < 30 or over_remove(event) else "arrow"))
         card.bind("<ButtonPress-1>", press)
         card.bind("<B1-Motion>", motion)
@@ -5343,9 +5377,7 @@ class App:
     def _show_task_error_feedback(self, error_text: str) -> None:
         detail = self._friendly_runtime_error(error_text)
         self._pet_feedback("failed", self._event_line("diagnose_error", detail=detail), 5200)
-        if self._task_with_action(getattr(self, "_last_started_tasks", ()), "lahai_blocks"):
-            self._log(f"拉海洛方块任务停止，正在检查活动画面：{detail}")
-        elif self._task_with_action(getattr(self, "_last_started_tasks", ()), "second_solaris"):
+        if self._task_with_action(getattr(self, "_last_started_tasks", ()), "second_solaris"):
             self._log(f"第二索拉任务停止，正在检查活动画面：{detail}")
         elif self._task_with_action(getattr(self, "_last_started_tasks", ()), "daily_routine"):
             self._log(f"一键日常已停止，正在检查当前游戏画面：{detail}")
@@ -5513,9 +5545,6 @@ class App:
                             findings.append(('ok', f'素材获取页面中的凝素领域{status}'))
                         else:
                             findings.append(('info', '当前画面未显示素材获取页面的凝素领域入口。'))
-                    elif self._task_with_action(diagnostic_tasks, "lahai_blocks") is not None:
-                        from tasks.lahai import diagnose_activity
-                        findings.append(diagnose_activity(preview))
                     elif self._task_with_action(diagnostic_tasks, "second_solaris") is not None:
                         from tasks.second_solaris import diagnose_activity
                         findings.append(diagnose_activity(preview))
@@ -7019,16 +7048,6 @@ class App:
         if self._ensure_admin_for_real_run():
             self._start_worker([task])
 
-    def _start_lahai_blocks(self) -> None:
-        if self.target_mode.get() != "client":
-            messagebox.showerror("模式不支持", "拉海洛方块需要 PC 客户端。", parent=self.root)
-            return
-        task = WeeklyTask(name="拉海洛方块·逆转", template_group="lahai",
-                          steps=[Step(action="lahai_blocks", label="识别棋盘并自动摆放方块")])
-        self.max_cycles = None
-        self.dry_run.set(False)
-        self._start_worker([task])
-
     def _start_second_solaris(self) -> None:
         if self.target_mode.get() != "client":
             messagebox.showerror("模式不支持", "第二索拉需要 PC 客户端。", parent=self.root)
@@ -7281,6 +7300,14 @@ class App:
                 if level in {'warning', 'error'}:
                     self._log(f"识别环境提醒：{message}")
             rotation_snapshot = getattr(self, "_rotation_run_store", self.rotation_store)
+            presets_by_id = {preset["id"]: preset for preset in rotation_snapshot["presets"]}
+
+            def report_rotation(mode, module_id):
+                if module_id is None:
+                    self._rotation_progress = None
+                elif not job_event.is_set():
+                    self._rotation_progress = job_event, presets_by_id[rotation_snapshot["modes"][mode]], module_id
+
             runner = TaskRunner(
                 controller,
                 self._log,
@@ -7309,6 +7336,7 @@ class App:
                 rotation_orders={mode: next(p["slot_order"] for p in rotation_snapshot["presets"]
                                             if p["id"] == rotation_snapshot["modes"][mode])
                                  for mode in COMBAT_MODES},
+                rotation_feedback=report_rotation,
             )
             self._active_runner = runner
             runner.weekly_resume_template = getattr(self, '_last_weekly_template', None)
@@ -7342,6 +7370,7 @@ class App:
                 finish_feedback = lambda text=error_text: self._handle_task_failure(text)
         finally:
             job_event.set()
+            self._rotation_progress = None
             self._active_runner = None
             self._active_controller = None
             self.max_cycles = None
@@ -7349,6 +7378,7 @@ class App:
             def finish_ui():
                 if self.stop_event is not job_event:
                     return
+                self._rotation_refresh_progress()
                 self._set_pet_working(False)
                 if any(step.action == "story_skip" for task in tasks for step in task.steps):
                     self.story_skip_enabled.set(False)
@@ -7360,7 +7390,7 @@ class App:
     def _handle_successful_task_completion(self) -> None:
         self._pet_feedback("review", self._event_line("task_complete"))
         if any(any(step.action in {"tower_challenge", "forgery_challenge", "story_skip",
-                                   "lahai_blocks", "second_solaris"} for step in task.steps)
+                                   "second_solaris"} for step in task.steps)
                for task in getattr(self, "_last_started_tasks", [])):
             self._log("本次任务已停止输入，保持当前／结算界面，不再操作，也不自动关机。")
             return
@@ -7496,6 +7526,7 @@ class App:
 
     def _stop(self) -> None:
         self._request_stop_now()
+        self._rotation_refresh_progress()
         self._pet_feedback("waiting", self._event_line("stop_requested"))
         self._log("已停止输入并释放按键，正在结束后台任务。")
 
@@ -7508,7 +7539,7 @@ class App:
         if task.name in built_in:
             return built_in[task.name]
         by_action = {'combat_4c': '4c', 'daily_routine': 'daily', 'forgery_challenge': 'daily',
-                     'tower_challenge': 'tower', 'story_skip': DEFAULT_GROUP_KEY, 'lahai_blocks': 'lahai'}
+                     'tower_challenge': 'tower', 'story_skip': DEFAULT_GROUP_KEY}
         return next((by_action[step.action] for step in task.steps if step.action in by_action),
                     App._template_group_key(task.template_group))
 
@@ -7681,6 +7712,7 @@ class App:
         self._pet_feedback("failed", self._event_line("mouse_move_failed"), 6800)
 
     def _drain_logs(self) -> None:
+        self._rotation_refresh_progress()
         lines = []
         # Bound each UI batch so a busy task cannot monopolize navigation input.
         for _ in range(60):
@@ -7698,7 +7730,9 @@ class App:
                 self.log_text.insert(END, "\n".join(lines) + "\n")
                 self.log_text.see(END)
             self.status.set(lines[-1])
-        self.root.after(16 if not self.log_queue.empty() else 120, self._drain_logs)
+        tracking = getattr(self, "worker", None) is not None and not self.stop_event.is_set()
+        delay = 16 if not self.log_queue.empty() else 32 if tracking else 120
+        self.root.after(delay, self._drain_logs)
 
 
 def ensure_default_config() -> None:

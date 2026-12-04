@@ -170,12 +170,13 @@ class OtherTask:
                 elif time.monotonic()-checked_at >= .4:
                     monitor.request()
                 if not self._run_rotation_action(rotation.next_action(time.monotonic()), rotation,
-                                                 skill, ultimate, enabled, lock):
+                                                 skill, ultimate, enabled, lock, mode=mode):
                     return
                 self._sleep_interruptible(.025)
             if not self.stop_event.is_set():
                 raise RuntimeError(f"{name}挑战达到安全时限，未识别到挑战结束。")
         finally:
+            self._show_rotation_module(mode, None)
             idle.close()
             self._rotation_end_check = None
             self._rotation_idle_worker = None
@@ -1020,13 +1021,14 @@ class OtherTask:
                 action = rotation.next_action(time.monotonic())
                 if not self._run_rotation_action(action, rotation, skill_key, ultimate_key,
                                                  attack_enabled, attack_lock, daily=True,
-                                                 task_seen=timer_seen, screenshot=screenshot):
+                                                 task_seen=timer_seen, screenshot=screenshot, mode="daily"):
                     return
                 self._sleep_interruptible(0.025)
             if not timer_seen:
                 raise RuntimeError("没有识别到无音区顶部倒计时，请确认已进入无音区挑战。")
             raise RuntimeError("无音区单轮战斗达到安全时限，已自动停止。")
         finally:
+            self._show_rotation_module("daily", None)
             idle_worker.close()
             self._rotation_idle_worker = None
             self._rotation_end_check = None

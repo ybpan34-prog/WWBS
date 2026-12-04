@@ -175,11 +175,12 @@ class Combat4CTask:
                     monitor.request()
                 action = rotation.next_action(time.monotonic())
                 if not self._run_rotation_action(action, rotation, skill_key, ultimate_key,
-                                                 attack_enabled, attack_lock):
+                                                 attack_enabled, attack_lock, mode="combat_4c"):
                     return
                 self._sleep_interruptible(0.025)
             raise RuntimeError("单轮4C战斗达到安全时限，已自动停止。")
         finally:
+            self._show_rotation_module("combat_4c", None)
             idle_worker.close()
             self._rotation_end_check = None
             self._rotation_idle_worker = None
@@ -377,25 +378,30 @@ class Combat4CTask:
                              skill_key: str, ultimate_key: str,
                              attack_enabled: threading.Event, attack_lock: threading.Lock,
                              *, daily: bool = False, task_seen: bool = True,
-                             screenshot: Path | None = None) -> bool:
+                             screenshot: Path | None = None, mode=None) -> bool:
         if self._rotation_battle_finished or self.stop_event.is_set():
             return False
         if action is None:
+            if rotation.active is None:
+                self._show_rotation_module(mode, None, between_actions=True)
             return not self.stop_event.is_set()
         kind, item = action["kind"], action["module"]
         idle_worker = getattr(self, "_rotation_idle_worker", None)
         if kind == "idle_attack":
             if idle_worker is not None and self._rotation_slot == item.get("slot", 1):
                 idle_worker.arm(item, rotation.visit_deadline, not_before=rotation.module_ready_at)
+                self._show_rotation_module(mode, item["id"])
             return not self.stop_event.is_set()
         if idle_worker is not None:
             idle_worker.pause()
         attack_enabled.clear()
         if kind == "windup":
+            self._show_rotation_module(mode, item["id"])
             return not self.stop_event.is_set()
         if kind in SWITCH_ACTIONS:
             if self.stop_event.is_set() or self._rotation_battle_finished:
                 return False
+            self._show_rotation_module(mode, item["id"])
             target = SWITCH_ACTIONS[kind]
             if self._rotation_slot != target:
                 self.controller.press_key(str(target), 65)
@@ -419,13 +425,16 @@ class Combat4CTask:
         if self._rotation_battle_finished or self.stop_event.is_set():
             return False
         if kind == "select_slot":
+            self._show_rotation_module(mode, None, between_actions=True)
             rotation.start_visit(time.monotonic())
             return True
         if kind == "wait":
+            self._show_rotation_module(mode, item["id"])
             rotation.finish_module_action(item, time.monotonic())
             return True
         if time.monotonic() >= rotation.visit_deadline:
             return True
+        self._show_rotation_module(mode, item["id"])
         if kind == "left_click":
             self.controller.left_click()
         elif kind in {"hold_left", "heavy_seconds"}:

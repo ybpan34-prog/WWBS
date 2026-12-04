@@ -1,8 +1,10 @@
 """Construct the real settings widgets, without opening a visible app or jobs."""
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import ExitStack
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import Mock, patch
 import tkinter as tk
@@ -173,10 +175,44 @@ class BetaUiTests(unittest.TestCase):
                     return None
                 weekly_card = card_with_title(instance.start_tab, "周常拿满奖励")
                 self.assertIsNotNone(weekly_card)
-                self.assertEqual(len(instance._start_action_cards), 8)
+                self.assertEqual(len(instance._start_action_cards), 7)
                 self.assertNotIn("周常拿满星声", instance._task_hotkey_choices)
-                self.assertIn('lahai_blocks', instance._start_action_cards)
+                self.assertNotIn('lahai_blocks', instance._start_action_cards)
+                self.assertNotIn('lahai_blocks', instance._quick_task_commands)
                 self.assertIn('second_solaris', instance._start_action_cards)
+                solaris_card = instance._start_action_cards['second_solaris']
+                warning = next(item for item in solaris_card.find_all()
+                               if solaris_card.type(item) == 'text' and solaris_card.itemcget(
+                                   item, 'text') == '由于流程过长，很多情况只能半自动（请见谅!!）')
+                self.assertEqual(solaris_card.itemcget(warning, 'fill'), app.COLORS['danger'])
+                self.assertLess(solaris_card.bbox(warning)[3], int(solaris_card.cget('height')))
+                instance._select_top_tab(1)
+                displayed = instance._rotation_current_preset()
+                snapshot = deepcopy(displayed)
+                first, second_module = displayed["modules"][:2]
+                event = instance.stop_event = threading.Event()
+                first_card = instance._rotation_cards[first["id"]]
+                second_card = instance._rotation_cards[second_module["id"]]
+                instance._rotation_progress = event, dict(snapshot, id="other"), first["id"]
+                instance._rotation_refresh_progress()
+                self.assertIsNone(instance._rotation_highlighted_card)
+                instance._rotation_progress = event, snapshot, first["id"]
+                instance._rotation_refresh_progress()
+                self.assertEqual(first_card.itemcget("title", "fill"), app.COLORS["primary"])
+                instance._rotation_progress = event, snapshot, second_module["id"]
+                instance._rotation_refresh_progress()
+                self.assertEqual(first_card.itemcget("title", "fill"), app.COLORS["text"])
+                self.assertEqual(second_card.itemcget("title", "fill"), app.COLORS["primary"])
+                snapshot["slot_times"]["1"] += 1
+                instance._rotation_refresh_progress()
+                self.assertEqual(second_card.itemcget("title", "fill"), app.COLORS["text"])
+                snapshot["slot_times"]["1"] -= 1
+                instance._rotation_refresh_progress()
+                self.assertEqual(second_card.itemcget("title", "fill"), app.COLORS["primary"])
+                event.set()
+                instance._rotation_refresh_progress()
+                self.assertEqual(second_card.itemcget("title", "fill"), app.COLORS["text"])
+                instance._select_top_tab(0)
                 self.assertNotIn('match3', instance._start_action_cards)
                 self.assertIn('副本／大世界刷4C声骸',start_texts)
                 self.assertIn('战歌重奏自动刷取',start_texts)
@@ -191,9 +227,9 @@ class BetaUiTests(unittest.TestCase):
                 self.assertTrue(any(getattr(child, "_is_rounded_picker", False)
                                     for row in daily_card.winfo_children() for child in row.winfo_children()))
                 self.assertEqual(
-                    instance._normalize_start_action_order(["daily", "daily", "unknown", "weekly_astrite"]),
+                    instance._normalize_start_action_order(["daily", "daily", "unknown", "lahai_blocks"]),
                     ["daily", "weekly_rewards", "combat_4c_custom", "boss_challenge", "forgery", "tower",
-                     "lahai_blocks", "second_solaris"],
+                     "second_solaris"],
                 )
                 second = instance._start_action_cards["daily"]
                 third = instance._start_action_cards["combat_4c_custom"]

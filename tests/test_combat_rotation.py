@@ -16,6 +16,24 @@ class RotationTests(unittest.TestCase):
     def clock(self, modules, duration=5):
         return RotationClock(modules, 0, slot_times={str(n): duration for n in (1, 2, 3)})
 
+    def test_execution_reports_real_modules_and_keeps_a_scheduled_wait_highlighted(self):
+        report = Mock()
+        runner = app.TaskRunner(Mock(), Mock(), dry_run=False, rotation_feedback=report)
+        wait, dodge = new_module("wait"), new_module("dodge")
+        wait["value"] = .5
+        with patch("time.monotonic") as clock_time:
+            clock_time.return_value = 10.
+            clock = RotationClock([wait, dodge], 10., module_windup=.3)
+            for now in (10., 10.1, 10.4, 10.61):
+                clock_time.return_value = now
+                runner._run_rotation_action(clock.next_action(now), clock, "E", "R",
+                                            threading.Event(), threading.Lock(), daily=True, mode="tower")
+                if now == 10.4:
+                    report.assert_called_once_with("tower", wait["id"])
+        runner._show_rotation_module("tower", None)
+        self.assertEqual(report.call_args_list,
+                         [call("tower", wait["id"]), call("tower", dodge["id"]), call("tower", None)])
+
     def test_only_casts_and_heavies_have_a_combat_windup(self):
         for kind, expected in (('skill','skill'), ('skill_hold','skill_hold'), ('ultimate','ultimate'),
                                ('echo','echo'), ('heavy_count','hold_left'), ('heavy_seconds','heavy_seconds')):
