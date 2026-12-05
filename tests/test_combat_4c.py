@@ -147,8 +147,10 @@ class Combat4CTests(unittest.TestCase):
 
         runner._run_4c_battle(Mock(timeout=30.0), "E", "R", 1)
 
-        controller.press_key.assert_any_call("1", 65)
-        controller.middle_click.assert_called_once_with()
+        switch = controller.method_calls.index(call.press_key("1", 65))
+        self.assertLess(controller.method_calls.index(call.middle_click()), switch)
+        self.assertEqual(controller.method_calls[switch+1], call.middle_click())
+        self.assertEqual(controller.middle_click.call_count, 2)
         controller.left_click.assert_called_once_with()
 
     def test_continuous_attack_runs_on_its_own_rhythm(self):
