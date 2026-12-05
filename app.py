@@ -22,6 +22,7 @@ from tkinter import BOTH, END, LEFT, RIGHT, TOP, X, BooleanVar, Canvas, Checkbut
 from tkinter import font as tkfont
 
 from PIL import Image, ImageTk
+from character_portraits import portrait, rotation_characters
 
 from image_matcher import TemplateMatcher
 from session_logs import create_session_log, prune_session_logs
@@ -112,7 +113,7 @@ TEMPLATES_DIR = APP_DIR / "templates"
 DEFAULT_GROUP_KEY = "default"
 APP_ICON = APP_DIR / "wwbs.ico"
 APP_VERSION = "1.6.6"
-APP_BUILD = 3
+APP_BUILD = 4
 COMBAT_PRESETS_CONFIG = (Path(sys.executable).resolve().parent
                          if getattr(sys, "frozen", False) else APP_DIR) / "combat-presets.json"
 RUN_NOTICE_DIR = APP_DIR / "assets" / "run-notice"
@@ -998,6 +999,8 @@ PET_AGENT_DIALOG_THEMES = {
 }
 
 COLORS = dict(SIMPLE_COLORS)
+ADDABLE_ROTATION_ACTIONS = {kind: spec for kind, spec in ACTION_SPECS.items()
+                           if kind not in {"skill", "ultimate", "echo"}}
 class App:
     def __init__(self, root: Tk):
         self.root = root
@@ -2840,16 +2843,24 @@ class App:
         return ordered + [key for key in defaults if key not in ordered]
 
     def _load_start_action_order(self) -> list[str]:
+        return self._normalize_start_action_order(self._read_ui_preferences().get("start_action_order"))
+
+    @staticmethod
+    def _read_ui_preferences():
         try:
-            saved = json.loads(UI_CONFIG.read_text(encoding="utf-8")).get("start_action_order")
-        except (OSError, ValueError, AttributeError):
-            saved = None
-        return self._normalize_start_action_order(saved)
+            saved = json.loads(UI_CONFIG.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return saved if isinstance(saved, dict) else {}
+
+    def _save_ui_preferences(self, **changes):
+        settings = self._read_ui_preferences()
+        settings.update(changes)
+        UI_CONFIG.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def _save_start_action_order(self) -> None:
         try:
-            UI_CONFIG.write_text(json.dumps({"start_action_order": self._start_action_order},
-                                            ensure_ascii=False, indent=2), encoding="utf-8")
+            self._save_ui_preferences(start_action_order=self._start_action_order)
         except OSError as exc:
             self._log(f"保存快捷任务顺序失败：{exc}")
 
@@ -3768,6 +3779,16 @@ class App:
         name_entry = self._rounded_entry(row, textvariable=name, width=14)
         name_entry.pack(side=LEFT, fill=X, expand=True, padx=8)
         name_entry.configure(validate='key', validatecommand=(dialog.register(lambda value: len(value) <= 10), '%P'))
+        preview = Frame(body, bg=COLORS["panel"])
+        preview.pack(fill=X)
+        def refresh_preview(*_args):
+            for child in preview.winfo_children():
+                child.destroy()
+            if rotation_characters(name.get()):
+                self._rotation_portrait_row(preview, name.get(), COLORS["panel"], size=30).pack(
+                    anchor="w", pady=(6, 0))
+        name.trace_add("write", refresh_preview)
+        refresh_preview()
         state = {'seed': seed, 'name': shared['seed_name']}
         status = StringVar(value=f"种子标识：{shared['share_id']}")
         status_label = Label(body, textvariable=status, bg=COLORS["panel"], fg=COLORS["muted"],
@@ -3872,6 +3893,9 @@ class App:
                 shell.pack(fill=X, pady=(0, 10))
                 self._ui_button(content, text='下载并导入', width=13, style='Primary.TButton',
                                 command=lambda record=item: download(record)).pack(side=RIGHT, padx=(12, 0))
+                if rotation_characters(item['name']):
+                    self._rotation_portrait_row(content, item['name'], COLORS['panel'], size=34).pack(
+                        side=RIGHT, padx=(10, 0))
                 info = Frame(content, bg=COLORS['panel'])
                 info.pack(side=LEFT, fill=X, expand=True)
                 title = Label(info, text=item['name'], font=(FONT_FAMILY, 12, 'bold'),
@@ -4038,6 +4062,7 @@ class App:
         self.rotation_choice.set(name)
         self._rotation_refresh_picker()
         self._rotation_rebuild_cards()
+        self._rotation_rebuild_cards()
 
     def _rotation_save_new_structure(self) -> bool:
         try:
@@ -4113,6 +4138,8 @@ class App:
             self.rotation_mode_choices[mode] = variable
             self._rounded_picker(box, variable, self._rotation_preset_names(),
                                  lambda selected_mode=mode: self._rotation_assign_mode(selected_mode)).pack(fill=X)
+            if rotation_characters(selected):
+                self._rotation_portrait_row(box, selected, COLORS["panel_alt"]).pack(anchor="w", pady=(6, 0))
 
     def _rotation_assign_mode(self, mode: str) -> None:
         if not self._rotation_save():
@@ -4127,12 +4154,15 @@ class App:
             self._rotation_refresh_modes()
             return
         self.rotation_status.set(f"{COMBAT_MODES[mode]}已选用：{preset['name']}。")
+        self._rotation_refresh_modes()
 
     def _rotation_add(self, slot: int = 1) -> None:
         if not self._rotation_save():
             return
-        kind = next(key for key, spec in ACTION_SPECS.items()
-                    if spec[0] == self._rotation_add_choices[slot].get())
+        kind = next((key for key, spec in ADDABLE_ROTATION_ACTIONS.items()
+                     if spec[0] == self._rotation_add_choices[slot].get()), None)
+        if kind is None:
+            return
         modules = self._rotation_current_preset()["modules"]
         if len(modules) >= 100:
             messagebox.showinfo("模块数量已满", "每个预设最多添加 100 个模块。", parent=self.root)
@@ -4173,7 +4203,8 @@ class App:
                    "jump_attack": "跳跃后普攻次数", "attack_seconds": "普攻秒数",
                    "heavy_count": "重击次数", "heavy_seconds": "左键长按秒数", "wait": "等待秒数", "approach": "向前移动秒数",
                    "skill_hold": "技能键长按秒数",
-                   "skill_count": "技能施放次数", "ultimate_count": "大招施放次数"}.get(kind, "执行次数")
+                   "skill_count": "技能施放次数", "ultimate_count": "大招施放次数",
+                   "echo_count": "声骸施放次数"}.get(kind, "执行次数")
         Label(body, text=ACTION_SPECS[kind][1], fg=COLORS["muted"], bg=COLORS["panel"],
               wraplength=380, justify=LEFT).pack(anchor="w", pady=(0, 12))
         Label(body, text="角色位", bg=COLORS["panel"], fg=COLORS["text"]).pack(anchor="w")
@@ -4234,27 +4265,57 @@ class App:
                 self._rotation_refreshing_times = False
         for item in preset["modules"]:
             self._rotation_make_card(item)
-        self._rotation_highlighted_card = None
-        self._rotation_refresh_progress()
+        for column in self._rotation_columns.values():
+            header = column.get("header")
+            if header is not None:
+                header._paint_preview(header, header.winfo_width())
 
-    def _rotation_refresh_progress(self) -> None:
-        card = None
-        progress = getattr(self, "_rotation_progress", None)
-        cards = getattr(self, "_rotation_cards", {})
-        if progress is not None and cards:
-            event, running_preset, module_id = progress
-            if event is self.stop_event and not event.is_set() and module_id in cards:
-                displayed = self._rotation_current_preset()
-                if all(displayed[key] == running_preset[key]
-                       for key in ("id", "modules", "slot_times", "slot_order")):
-                    card = cards[module_id]
-        previous = getattr(self, "_rotation_highlighted_card", None)
-        if previous is card:
+    def _rotation_portrait_photo(self, name, size):
+        if not hasattr(self, "_rotation_portrait_images"):
+            self._rotation_portrait_images = {}
+        key = name, size
+        if key not in self._rotation_portrait_images:
+            image = portrait(name, size)
+            if image is not None:
+                self._rotation_portrait_images[key] = ImageTk.PhotoImage(image, master=self.root)
+        return self._rotation_portrait_images.get(key)
+
+    def _rotation_portrait_row(self, parent, title, background, *, size=28):
+        row = Frame(parent, bg=background)
+        for name in rotation_characters(title):
+            image = self._rotation_portrait_photo(name, size)
+            if image is not None:
+                Label(row, image=image, bg=background, bd=0, padx=0, pady=0).pack(side=LEFT, padx=(0, 4))
+        return row
+
+    def _set_rotation_overlay_enabled(self, enabled):
+        self.rotation_overlay_enabled.set(enabled)
+        try:
+            self._save_ui_preferences(rotation_overlay_enabled=enabled)
+        except OSError as exc:
+            self._log(f"保存战斗悬浮窗设置失败：{exc}")
+        self._refresh_rotation_overlay()
+    def _refresh_rotation_overlay(self) -> None:
+        if getattr(self, "_rotation_overlay_unavailable", False):
             return
-        self._rotation_highlighted_card = card
-        for changed in (previous, card):
-            if changed is not None and changed.winfo_exists():
-                changed._draw_rotation_progress()
+        overlay = getattr(self, "_rotation_overlay", None)
+        progress = getattr(self, "_rotation_progress", None)
+        if progress is None or progress[0] is not self.stop_event or progress[0].is_set():
+            if overlay is not None:
+                overlay.close()
+            return
+        _event, hwnd, strip = progress
+        if overlay is None:
+            from rotation_overlay import RotationOverlay
+
+            overlay = self._rotation_overlay = RotationOverlay(lambda: self.root.after_idle(
+                lambda: self._set_rotation_overlay_enabled(not self.rotation_overlay_enabled.get())))
+        try:
+            overlay.update(hwnd, strip, enabled=self.rotation_overlay_enabled.get())
+        except (OSError, ValueError) as exc:
+            overlay.close()
+            self._rotation_overlay_unavailable = True
+            self._log(f"战斗模块悬浮窗不可用：{exc}")
 
     def _rotation_drop(self, module_id, slot, index):
         if not self._rotation_save():
@@ -4299,23 +4360,21 @@ class App:
                   "switch_3": "立即开始3号位排轴",
                   "skill_count": f"每次驻场施放技能 {value:g} 次，不循环",
                   "ultimate_count": f"每次驻场施放大招 {value:g} 次，不循环",
+                  "echo_count": f"每次驻场施放声骸 {value:g} 次，不循环",
                   "approach": f"前进 {value:g} 秒"}.get(kind, f"每 {item['interval']:g} 秒循环触发")
 
         def paint(target, width, height, hover=False, placeholder=False):
             target.delete("all")
-            active = target is card and getattr(self, "_rotation_highlighted_card", None) is card
             self._paint_rounded_card(target, 1, 1, width-2, height-2, 14,
-                                     COLORS["primary"] if hover or active else COLORS["line_soft"])
-            inset = 4 if active else 2
-            self._paint_rounded_card(target, inset, inset, width-inset-1, height-inset-1,
-                                     15-inset, COLORS["panel_alt"])
+                                     COLORS["primary"] if hover else COLORS["line_soft"])
+            self._paint_rounded_card(target, 2, 2, width-3, height-3, 13, COLORS["panel_alt"])
             if placeholder:
                 target.create_text(width/2, height/2, text="拖动中", fill=COLORS["muted"])
                 return
             for y in (25, 31, 37):
                 target.create_oval(17, y, 20, y+3, fill=COLORS["muted"], outline="")
             target.create_text(36, 16, text=title, anchor="nw", width=max(60, width-102),
-                               font=title_font, fill=COLORS["primary"] if active else COLORS["text"], tags="title")
+                               font=title_font, fill=COLORS["text"], tags="title")
             title_bottom = target.bbox("title")[3]
             target.create_text(36, title_bottom+4, text=detail, anchor="nw", width=max(60, width-82),
                                font=detail_font, fill=COLORS["muted"], tags="detail")
@@ -4440,7 +4499,6 @@ class App:
         card.bind("<Enter>", lambda _event: draw(True))
         card.bind("<Leave>", lambda _event: draw())
         card._paint_preview = paint
-        card._draw_rotation_progress = draw
         card.bind("<Motion>", lambda event: card.configure(cursor="hand2" if event.x < 30 or over_remove(event) else "arrow"))
         card.bind("<ButtonPress-1>", press)
         card.bind("<B1-Motion>", motion)
@@ -4475,7 +4533,6 @@ class App:
         ghost.withdraw()
         ghost.overrideredirect(True)
         ghost.attributes("-topmost", True)
-        ghost.attributes("-alpha", 0.93)
         try:
             ghost.attributes("-disabled", True)
         except TclError:
@@ -4486,20 +4543,31 @@ class App:
         self._paint_rounded_card(preview, 1, 1, width-2, height-2, 14, COLORS["primary"])
         self._paint_rounded_card(preview, 2, 2, width-3, height-3, 13, COLORS["panel"])
         x, y = shell.winfo_rootx(), shell.winfo_rooty()
-        heading = Canvas(preview, bg=COLORS["panel"], highlightthickness=0)
+        heading = Canvas(preview, bg=COLORS["panel"], highlightthickness=0, bd=0)
         heading.place(x=header.winfo_rootx()-x, y=header.winfo_rooty()-y,
                       width=header.winfo_width(), height=header.winfo_height())
         header._paint_preview(heading, header.winfo_width())
-        timing = self._rotation_time_entries[slot].master
-        preview.create_text(12, timing.winfo_rooty()-y+timing.winfo_height()/2, anchor="w",
-                            text="驻场秒数  " + self._rotation_time_fields[slot].get(),
-                            fill=COLORS["muted"], font=(FONT_FAMILY, 10))
+        entry = self._rotation_time_entries[slot]
+        left, top = entry.winfo_rootx()-x, entry.winfo_rooty()-y
+        right, bottom = left+entry.winfo_width(), top+entry.winfo_height()
+        self._paint_rounded_card(preview, left, top, right, bottom, 7, COLORS["line"])
+        self._paint_rounded_card(preview, left+1, top+1, right-1, bottom-1, 6, COLORS["panel_alt"])
+        preview.create_text(10, (top+bottom)//2, text="驻场秒数", anchor="w", fill=COLORS["muted"])
+        preview.create_text(left+10, (top+bottom)//2, text=self._rotation_time_fields[slot].get(),
+                            anchor="w", fill=COLORS["text"])
         addition = column["addition"]
-        preview.create_text(12, addition.winfo_rooty()-y+addition.winfo_height()/2, anchor="w",
-                            text=self._rotation_add_choices[slot].get() + "    ＋",
-                            fill=COLORS["text"], font=(FONT_FAMILY, 10))
+        left, top = addition.winfo_rootx()-x, addition.winfo_rooty()-y
+        right, bottom = left+addition.winfo_width(), top+addition.winfo_height()
+        split = right-45
+        self._paint_rounded_card(preview, left, top, split, bottom, 7, COLORS["line"])
+        self._paint_rounded_card(preview, left+1, top+1, split-1, bottom-1, 6, COLORS["panel_alt"])
+        self._paint_rounded_card(preview, split+6, top, right, bottom, 8, COLORS["primary"])
+        preview.create_text(left+10, (top+bottom)//2, text=self._rotation_add_choices[slot].get(),
+                            anchor="w", fill=COLORS["text"], width=max(40, split-left-34))
+        preview.create_text(split-13, (top+bottom)//2, text="⌄", fill=COLORS["muted"])
+        preview.create_text((split+6+right)//2, (top+bottom)//2, text="＋", fill=COLORS["text"])
         canvas = column["canvas"]
-        listing = Canvas(preview, bg=COLORS["panel"], highlightthickness=0)
+        listing = Canvas(preview, bg=COLORS["panel"], highlightthickness=0, bd=0)
         listing.place(x=canvas.winfo_rootx()-x, y=canvas.winfo_rooty()-y,
                       width=canvas.winfo_width(), height=canvas.winfo_height())
         for item in self._rotation_current_preset()["modules"]:
@@ -4507,16 +4575,32 @@ class App:
                 continue
             card = self._rotation_cards[item["id"]]
             top = card.winfo_rooty()-canvas.winfo_rooty()
-            if top >= canvas.winfo_height() or top+card.winfo_height() <= 0:
-                continue
-            child = Canvas(listing, bg=COLORS["panel"], highlightthickness=0)
-            child.place(x=0, y=top, width=card.winfo_width(), height=card.winfo_height())
-            card._paint_preview(child, card.winfo_width(), card.winfo_height())
+            if top < canvas.winfo_height() and top+card.winfo_height() > 0:
+                child = Canvas(listing, bg=COLORS["panel"], highlightthickness=0, bd=0)
+                child.place(x=0, y=top, width=card.winfo_width(), height=card.winfo_height())
+                card._paint_preview(child, card.winfo_width(), card.winfo_height())
         return ghost
+
+    def _rotation_column_placeholder(self, shell):
+        placeholder = Canvas(shell, bg=COLORS["panel"], highlightthickness=0, bd=0)
+        placeholder._keep_canvas_style = True
+
+        def draw(event):
+            width, height = event.width, event.height
+            placeholder.delete("all")
+            self._paint_rounded_card(placeholder, 1, 1, width-1, height-1, 14, COLORS["line_soft"])
+            self._paint_rounded_card(placeholder, 2, 2, width-2, height-2, 13, COLORS["panel_alt"])
+            placeholder.create_text(width//2, height//2, text="松开即可放到此处",
+                                    font=(FONT_FAMILY, 10), fill=COLORS["muted"])
+
+        placeholder.bind("<Configure>", draw)
+        placeholder.place(relwidth=1, relheight=1)
+        return placeholder
 
     def _rotation_make_column_header(self, parent, slot: int):
         title_font = tkfont.Font(root=self.root, family=FONT_FAMILY, size=12, weight="bold")
-        header = Canvas(parent, height=title_font.metrics("linespace")+14,
+        header_height = max(36, title_font.metrics("linespace")+14)
+        header = Canvas(parent, height=header_height,
                         bg=COLORS["panel"], highlightthickness=0, bd=0)
         header._keep_canvas_style = True
         header._drag_ghost = None
@@ -4524,12 +4608,17 @@ class App:
 
         def paint(target, width):
             target.delete("all")
-            center = (title_font.metrics("linespace")+14)/2
+            center = header_height/2
             for offset in (-6, 0, 6):
                 target.create_oval(10, center+offset-1, 13, center+offset+2,
                                    fill=COLORS["muted"], outline="")
             target.create_text(27, center, text=SLOT_NAMES[slot], anchor="w",
                                font=title_font, fill=COLORS["text"])
+            names = rotation_characters(self._rotation_current_preset()["name"])
+            if slot <= len(names) and width >= 100:
+                image = self._rotation_portrait_photo(names[slot - 1], 30)
+                if image is not None:
+                    target.create_image(width-8, center, anchor="e", image=image)
 
         def press(event):
             header._armed = event.x < 25
@@ -4547,6 +4636,7 @@ class App:
             if header._drag_ghost is None:
                 self._close_rounded_picker()
                 header._drag_ghost = self._rotation_column_ghost(slot)
+                header._placeholder = self._rotation_column_placeholder(self._rotation_columns[slot]["shell"])
                 header._marker = Frame(self._rotation_columns_parent, bg=COLORS["primary"], width=3)
                 header._bindings = [(seq, self.root.bind(seq, callback, add="+")) for seq, callback in
                                     (("<B1-Motion>", motion), ("<ButtonRelease-1>", release), ("<Escape>", release))]
@@ -4569,8 +4659,11 @@ class App:
             if header._drag_ghost is not None:
                 header._drag_ghost.destroy()
                 header._drag_ghost = None
-            if hasattr(header, "_marker"):
-                header._marker.destroy()
+            for name in ("_placeholder", "_marker"):
+                widget = getattr(header, name, None)
+                if widget is not None:
+                    widget.destroy()
+                    setattr(header, name, None)
             for seq, binding in getattr(header, "_bindings", []):
                 self.root.unbind(seq, binding)
             header._bindings = []
@@ -4588,9 +4681,17 @@ class App:
         return header
 
     def _build_rotation_tab(self) -> None:
-        Label(self.rotation_tab, text="战斗排轴", font=(FONT_FAMILY, 15, "bold"),
-              bg=COLORS["panel"], fg=COLORS["text"]).pack(anchor="w")
-        help_text = Label(self.rotation_tab, text="角色卡从左到右循环，空列跳过；技能、大招可选按次数施放（默认一次）或按间隔循环，F键处决按顺序点击一次。",
+        title_row = Frame(self.rotation_tab, bg=COLORS["panel"])
+        title_row.pack(fill=X)
+        Label(title_row, text="战斗排轴", font=(FONT_FAMILY, 15, "bold"),
+              bg=COLORS["panel"], fg=COLORS["text"]).pack(side=LEFT)
+        self.rotation_overlay_enabled = BooleanVar(
+            value=self._read_ui_preferences().get("rotation_overlay_enabled") is not False)
+        Checkbutton(title_row, text="游戏内排轴悬浮窗", variable=self.rotation_overlay_enabled,
+                    command=lambda: self._set_rotation_overlay_enabled(self.rotation_overlay_enabled.get()),
+                    bg=COLORS["panel"], fg=COLORS["text"], activebackground=COLORS["panel"],
+                    activeforeground=COLORS["text"], selectcolor=COLORS["panel_alt"]).pack(side=RIGHT)
+        help_text = Label(self.rotation_tab, text="从左到右执行角色轴，最先行动的角色放最左边。空列跳过；技能、大招、声骸可按次数施放，F键处决按顺序点击一次。",
                           bg=COLORS["panel"], fg=COLORS["muted"], wraplength=700, justify=LEFT, anchor="w")
         help_text.pack(anchor="w", fill=X, pady=(4, 10))
         help_text.bind("<Configure>", lambda e: help_text.configure(wraplength=max(180, e.width-4)))
@@ -4668,7 +4769,8 @@ class App:
             choice = StringVar(value=ACTION_SPECS["attack_count"][0])
             self._rotation_add_choices[slot] = choice
             self._rounded_button(addition, "＋", lambda n=slot: self._rotation_add(n), width=38, primary=True).pack(side=RIGHT, padx=(6, 0))
-            self._rounded_picker(addition, choice, [spec[0] for spec in ACTION_SPECS.values()], lambda: None).pack(fill=X, expand=True)
+            self._rounded_picker(addition, choice, [spec[0] for spec in ADDABLE_ROTATION_ACTIONS.values()],
+                                 lambda: None).pack(fill=X, expand=True)
             list_shell = Frame(outer, bg=COLORS["panel"])
             list_shell.pack(fill=BOTH, expand=True)
             content, canvas = self._create_scrollable_tab(list_shell, padding=0, modern=True)
@@ -5678,6 +5780,9 @@ class App:
         if getattr(self, '_hotkey_shutdown', None) is not None:
             self._hotkey_shutdown.set()
         self._request_stop_now()
+        overlay = getattr(self, "_rotation_overlay", None)
+        if overlay is not None:
+            overlay.close()
         if getattr(self, '_boss_rain_watcher', None) is not None:
             self._boss_rain_watcher.close()
         if getattr(self, 'rain_overlay', None) is not None:
@@ -7301,12 +7406,20 @@ class App:
                     self._log(f"识别环境提醒：{message}")
             rotation_snapshot = getattr(self, "_rotation_run_store", self.rotation_store)
             presets_by_id = {preset["id"]: preset for preset in rotation_snapshot["presets"]}
+            from rotation_overlay import rotation_strip
+            strips = {mode: rotation_strip(presets_by_id[preset_id])
+                      for mode, preset_id in rotation_snapshot["modes"].items()}
+            last_strip = None
 
-            def report_rotation(mode, module_id):
+            def report_rotation(mode, module_id, *, resting=False):
+                nonlocal last_strip
+                hwnd = getattr(controller, "hwnd", None)
                 if module_id is None:
+                    last_strip = None
                     self._rotation_progress = None
-                elif not job_event.is_set():
-                    self._rotation_progress = job_event, presets_by_id[rotation_snapshot["modes"][mode]], module_id
+                elif hwnd and not job_event.is_set():
+                    last_strip = strips[mode][module_id].following(last_strip, resting=resting)
+                    self._rotation_progress = job_event, hwnd, last_strip
 
             runner = TaskRunner(
                 controller,
@@ -7378,7 +7491,7 @@ class App:
             def finish_ui():
                 if self.stop_event is not job_event:
                     return
-                self._rotation_refresh_progress()
+                self._refresh_rotation_overlay()
                 self._set_pet_working(False)
                 if any(step.action == "story_skip" for task in tasks for step in task.steps):
                     self.story_skip_enabled.set(False)
@@ -7526,7 +7639,7 @@ class App:
 
     def _stop(self) -> None:
         self._request_stop_now()
-        self._rotation_refresh_progress()
+        self._refresh_rotation_overlay()
         self._pet_feedback("waiting", self._event_line("stop_requested"))
         self._log("已停止输入并释放按键，正在结束后台任务。")
 
@@ -7712,7 +7825,7 @@ class App:
         self._pet_feedback("failed", self._event_line("mouse_move_failed"), 6800)
 
     def _drain_logs(self) -> None:
-        self._rotation_refresh_progress()
+        self._refresh_rotation_overlay()
         lines = []
         # Bound each UI batch so a busy task cannot monopolize navigation input.
         for _ in range(60):
@@ -7731,7 +7844,9 @@ class App:
                 self.log_text.see(END)
             self.status.set(lines[-1])
         tracking = getattr(self, "worker", None) is not None and not self.stop_event.is_set()
-        delay = 16 if not self.log_queue.empty() else 32 if tracking else 120
+        overlay = getattr(self, "_rotation_overlay", None)
+        scrolling = tracking and overlay is not None and overlay.scrolling
+        delay = 16 if scrolling or not self.log_queue.empty() else 32 if tracking else 120
         self.root.after(delay, self._drain_logs)
 
 

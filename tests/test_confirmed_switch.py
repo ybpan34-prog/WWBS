@@ -69,6 +69,9 @@ class ConfirmedController:
     def left_click(self):
         self.events.append(('click', self.active))
 
+    def middle_click(self):
+        self.events.append(('middle', self.active))
+
     def hold_left_button(self, duration):
         self.events.append(('heavy', self.active))
 
@@ -103,6 +106,7 @@ class ConfirmedSwitchTests(unittest.TestCase):
             self.execute(action, clock)
             self.assertEqual(self.controller.active, 2)
             self.assertEqual(self.controller.two_attempts, 4)
+            self.assertEqual([event for event in self.controller.events if event[0] == 'middle'], [('middle', 2)])
             self.assertAlmostEqual(clock.visit_deadline-self.now, 15)
             self.assertNotIn(('1', 3), self.controller.events)
             self.execute(clock.next_action(self.now), clock)
@@ -114,6 +118,8 @@ class ConfirmedSwitchTests(unittest.TestCase):
             self.assertEqual(next_role['module']['slot'], 1)
             self.execute(next_role, clock)
         self.assertEqual(self.controller.active, 1)
+        self.assertEqual([event for event in self.controller.events if event[0] == 'middle'],
+                         [('middle', 2), ('middle', 1)])
 
     def test_failed_switch_skips_visit_and_continues_to_one(self):
         self.controller.ignore_two = 999

@@ -55,6 +55,19 @@ class SeedLibraryUiTests(unittest.TestCase):
         self.assertEqual(len(buttons), 2)
         self.assertNotEqual(buttons[0].master, buttons[1].master)
 
+    def test_seed_card_places_portraits_in_title_order_before_the_download_button(self):
+        items = [{'id': 'a'*24, 'name': '绯守维', 'modules': 31},
+                 {'id': 'b'*24, 'name': '默认战斗轴', 'modules': 15}]
+        with patch.object(app, 'search_seeds', return_value=(items, False)):
+            dialog = self.ui._rotation_online_seed_library()
+            self.wait_job(dialog)
+        buttons = [w for w in walk(dialog) if isinstance(w, RoundedButton) and w.cget('text') == '下载并导入']
+        icons = [w for w in walk(buttons[0].master) if isinstance(w, tk.Label) and w.cget('image')]
+        self.assertEqual([w.cget('image') for w in icons],
+                         [str(self.ui._rotation_portrait_images[name, 34]) for name in ("绯雪", "守岸人", "维里奈")])
+        self.assertLess(icons[-1].winfo_rootx(), buttons[0].winfo_rootx())
+        self.assertFalse(any(isinstance(w, tk.Label) and w.cget('image') for w in walk(buttons[1].master)))
+
     def test_each_card_downloads_its_own_seed_and_adds_without_changing_modes(self):
         self.ui.rotation_store = default_store()
         modes = dict(self.ui.rotation_store['modes'])

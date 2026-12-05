@@ -124,11 +124,17 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
             return
         now = time.monotonic()
         # Let short actions survive several UI refreshes between scheduled actions.
-        if between_actions and now - self._rotation_feedback_at < .18:
+        if between_actions:
+            if (self._rotation_feedback_value is None or self._rotation_feedback_value[2]
+                    or now - self._rotation_feedback_at < .18):
+                return
+            _, displayed, _ = self._rotation_feedback_value
+            self._rotation_feedback_value = (mode, displayed, True)
+            self.rotation_feedback(mode, displayed, resting=True)
             return
         if module_id is not None:
             self._rotation_feedback_at = now
-        value = (mode, module_id) if module_id is not None else None
+        value = (mode, module_id, False) if module_id is not None else None
         if value != self._rotation_feedback_value:
             self._rotation_feedback_value = value
             self.rotation_feedback(mode, module_id)

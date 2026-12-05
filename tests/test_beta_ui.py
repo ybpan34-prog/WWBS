@@ -4,7 +4,6 @@ import threading
 import time
 import unittest
 from contextlib import ExitStack
-from copy import deepcopy
 from pathlib import Path
 from unittest.mock import Mock, patch
 import tkinter as tk
@@ -186,32 +185,20 @@ class BetaUiTests(unittest.TestCase):
                                    item, 'text') == '由于流程过长，很多情况只能半自动（请见谅!!）')
                 self.assertEqual(solaris_card.itemcget(warning, 'fill'), app.COLORS['danger'])
                 self.assertLess(solaris_card.bbox(warning)[3], int(solaris_card.cget('height')))
-                instance._select_top_tab(1)
-                displayed = instance._rotation_current_preset()
-                snapshot = deepcopy(displayed)
-                first, second_module = displayed["modules"][:2]
                 event = instance.stop_event = threading.Event()
-                first_card = instance._rotation_cards[first["id"]]
-                second_card = instance._rotation_cards[second_module["id"]]
-                instance._rotation_progress = event, dict(snapshot, id="other"), first["id"]
-                instance._rotation_refresh_progress()
-                self.assertIsNone(instance._rotation_highlighted_card)
-                instance._rotation_progress = event, snapshot, first["id"]
-                instance._rotation_refresh_progress()
-                self.assertEqual(first_card.itemcget("title", "fill"), app.COLORS["primary"])
-                instance._rotation_progress = event, snapshot, second_module["id"]
-                instance._rotation_refresh_progress()
-                self.assertEqual(first_card.itemcget("title", "fill"), app.COLORS["text"])
-                self.assertEqual(second_card.itemcget("title", "fill"), app.COLORS["primary"])
-                snapshot["slot_times"]["1"] += 1
-                instance._rotation_refresh_progress()
-                self.assertEqual(second_card.itemcget("title", "fill"), app.COLORS["text"])
-                snapshot["slot_times"]["1"] -= 1
-                instance._rotation_refresh_progress()
-                self.assertEqual(second_card.itemcget("title", "fill"), app.COLORS["primary"])
+                overlay = instance._rotation_overlay = Mock()
+                first_strip = ((("技能", 1, "心"),), 0)
+                second_strip = ((("闪避", 2, "维里奈"),), 0)
+                instance._rotation_progress = event, 100, first_strip
+                instance._refresh_rotation_overlay()
+                overlay.update.assert_called_once_with(100, first_strip, enabled=True)
+                instance._select_top_tab(1)
+                instance._rotation_progress = event, 100, second_strip
+                instance._refresh_rotation_overlay()
+                overlay.update.assert_called_with(100, second_strip, enabled=True)
                 event.set()
-                instance._rotation_refresh_progress()
-                self.assertEqual(second_card.itemcget("title", "fill"), app.COLORS["text"])
+                instance._refresh_rotation_overlay()
+                overlay.close.assert_called_once()
                 instance._select_top_tab(0)
                 self.assertNotIn('match3', instance._start_action_cards)
                 self.assertIn('副本／大世界刷4C声骸',start_texts)

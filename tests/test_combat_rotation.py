@@ -16,6 +16,52 @@ class RotationTests(unittest.TestCase):
     def clock(self, modules, duration=5):
         return RotationClock(modules, 0, slot_times={str(n): duration for n in (1, 2, 3)})
 
+    def test_role_switch_starts_next_module_immediately_in_both_switch_paths(self):
+        for switching in ("automatic", "module"):
+            with self.subTest(switching=switching):
+                controller = Mock()
+                runner = app.TaskRunner(controller, Mock())
+                runner._rotation_slot = 1
+                runner._sleep_interruptible = Mock()
+                first = new_module("switch_2" if switching == "module" else "wait", 1)
+                clock = RotationClock([first, new_module("skill", 2), new_module("ultimate", 2)],
+                                      0., slot_times={"1": 2, "2": 5}, module_windup=.3)
+                clock.next_action(0.)
+                enabled, lock = threading.Event(), threading.Lock()
+                now = .1 if switching == "module" else 2.
+                with patch("tasks.combat_4c.time.monotonic", return_value=now):
+                    runner._run_rotation_action(clock.next_action(now), clock, "E", "R", enabled, lock, daily=True)
+                    controller.press_key.assert_called_once_with("2", 65)
+                    controller.middle_click.assert_called_once_with()
+                    action = clock.next_action(now)
+                    self.assertEqual(action["kind"], "skill")
+                    runner._run_rotation_action(action, clock, "E", "R", enabled, lock, daily=True)
+                    self.assertEqual(controller.method_calls[:3],
+                                     [call.press_key("2", 65), call.middle_click(), call.press_binding("E", 65)])
+                    self.assertEqual(clock.next_action(now+.001)["kind"], "windup")
+
+    def test_switch_skips_only_the_first_module_and_keeps_explicit_wait(self):
+        wait = dict(new_module("wait", 2), value=.5)
+        clock = RotationClock([new_module("switch_2"), wait, new_module("skill", 2)], 0., module_windup=.3)
+        clock.switch_to(2, .25)
+        action = clock.next_action(.25)
+        self.assertEqual(action["kind"], "wait")
+        clock.finish_module_action(action["module"], .25)
+        self.assertIsNone(clock.next_action(.74))
+        self.assertEqual(clock.next_action(.75)["kind"], "windup")
+
+    def test_stop_during_switch_key_skips_relock_and_next_action(self):
+        controller = Mock()
+        runner = app.TaskRunner(controller, Mock())
+        controller.press_key.side_effect = lambda *_: runner.stop_event.set()
+        item = new_module("switch_2")
+        clock = RotationClock([item, new_module("skill", 2)], 0.)
+        result = runner._run_rotation_action({"kind": "switch_2", "module": item}, clock, "E", "R",
+                                             threading.Event(), threading.Lock())
+        self.assertFalse(result)
+        controller.press_key.assert_called_once_with("2", 65)
+        controller.middle_click.assert_not_called()
+
     def test_execution_reports_real_modules_and_keeps_a_scheduled_wait_highlighted(self):
         report = Mock()
         runner = app.TaskRunner(Mock(), Mock(), dry_run=False, rotation_feedback=report)
@@ -316,7 +362,8 @@ class RotationTests(unittest.TestCase):
         enabled = app.threading.Event()
         with patch.object(app.time, 'monotonic', return_value=100.1):
             runner._run_rotation_action({'kind': 'echo', 'module': item}, clock, 'E', 'R', enabled, app.threading.Lock())
-        self.assertEqual(controller.method_calls, [call.press_key('3', 65), call.press_key('Q', 120)])
+        self.assertEqual(controller.method_calls, [call.press_key('3', 65), call.middle_click(),
+                                                  call.press_key('Q', 120)])
         self.assertFalse(enabled.is_set())
 
     def test_heavy_input_is_clipped_at_station_deadline(self):
@@ -345,8 +392,7 @@ class RotationTests(unittest.TestCase):
                 self.assertTrue(runner._run_rotation_action(action, clock, 'E', 'R', enabled, lock))
         controller.hold_left_button.assert_called_once_with(3250)
         self.assertEqual(controller.press_key.call_args_list, [call('2', 65), call('1', 65)])
-        self.assertIsNone(clock.next_action(103.4))
-        self.assertEqual(clock.next_action(103.66)['module'], first)
+        self.assertEqual(clock.next_action(103.35)['module'], first)
 
     def test_each_battle_uses_its_mode_and_station_times(self):
         controller = Mock()

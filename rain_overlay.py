@@ -66,7 +66,7 @@ def desktop_rectangle():
 
 
 class LayeredRainSurface:
-    def __init__(self, rectangle=None, *, exclude_capture=True):
+    def __init__(self, rectangle=None, *, exclude_capture=True, title='WWBS 桌面雨幕', on_click=None):
         self.user, self.gdi = windows_api()
         self.rectangle = rectangle or desktop_rectangle()
         x, y, width, height = self.rectangle
@@ -76,8 +76,10 @@ class LayeredRainSurface:
         self.bits = ctypes.c_void_p()
         self.visible = False
         self.capture_excluded = False
+        self._window_proc = None
         try:
-            self.hwnd = self.user.CreateWindowExW(RAIN_WINDOW_STYLE, 'STATIC', 'WWBS 桌面雨幕',
+            style = RAIN_WINDOW_STYLE if on_click is None else RAIN_WINDOW_STYLE & ~0x20
+            self.hwnd = self.user.CreateWindowExW(style, 'STATIC', title,
                 0x80000000, x, y, width, height, None, None, None, None)
             if not self.hwnd:
                 raise ctypes.WinError(ctypes.get_last_error())
@@ -94,20 +96,26 @@ class LayeredRainSurface:
             self.original_bitmap = self.gdi.SelectObject(self.memory_dc, self.bitmap)
             if exclude_capture:
                 self.capture_excluded = bool(self.user.SetWindowDisplayAffinity(self.hwnd, 0x11))
+            if on_click is not None:
+                self._bind_click(on_click)
         except Exception:
             self.close()
             raise
 
-    def present(self, pixels: bytes, strength='标准'):
+    def present(self, pixels: bytes, strength='标准', *, opacity=None, position=None):
         if not self.hwnd:
             return
         x, y, width, height = self.rectangle
+        if position is not None:
+            x, y = position
         if len(pixels) != width*height*4:
             raise ValueError('雨幕画面与桌面尺寸不一致')
         ctypes.memmove(self.bits, pixels, len(pixels))
         destination, origin = wintypes.POINT(x, y), wintypes.POINT(0, 0)
         size = Size(width, height)
-        blend = Blend(0, 0, RAIN_STRENGTHS.get(strength, RAIN_STRENGTHS['标准']), 1)
+        if opacity is None:
+            opacity = RAIN_STRENGTHS.get(strength, RAIN_STRENGTHS['标准'])
+        blend = Blend(0, 0, opacity, 1)
         if not self.user.UpdateLayeredWindow(self.hwnd, self.screen_dc, ctypes.byref(destination),
                 ctypes.byref(size), self.memory_dc, ctypes.byref(origin), 0, ctypes.byref(blend), 2):
             raise ctypes.WinError(ctypes.get_last_error())
@@ -115,10 +123,43 @@ class LayeredRainSurface:
             self.user.ShowWindow(self.hwnd, 4)  # SW_SHOWNOACTIVATE; never steal focus.
             self.visible = True
 
+    def hide(self):
+        if self.visible and self.hwnd:
+            self.user.ShowWindow(self.hwnd, 0)
+            self.visible = False
+
+    def _bind_click(self, on_click):
+        result = ctypes.c_ssize_t
+        callback_type = ctypes.WINFUNCTYPE(result, wintypes.HWND, wintypes.UINT,
+                                           wintypes.WPARAM, wintypes.LPARAM)
+        set_proc = getattr(self.user, "SetWindowLongPtrW", None)
+        if set_proc is None:
+            set_proc = self.user.SetWindowLongW
+        set_proc.argtypes = (wintypes.HWND, ctypes.c_int, ctypes.c_void_p)
+        set_proc.restype = ctypes.c_void_p
+        call_proc = self.user.CallWindowProcW
+        call_proc.argtypes = (ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+        call_proc.restype = result
+
+        @callback_type
+        def on_message(hwnd, message, wparam, lparam):
+            if message == 0x0021:  # WM_MOUSEACTIVATE
+                return 3  # MA_NOACTIVATE
+            if message == 0x0202:  # WM_LBUTTONUP
+                on_click()
+                return 0
+            return call_proc(previous, hwnd, message, wparam, lparam)
+
+        previous = set_proc(self.hwnd, -4, ctypes.cast(on_message, ctypes.c_void_p))
+        if not previous:
+            raise ctypes.WinError(ctypes.get_last_error())
+        self._window_proc = on_message
+
     def close(self):
         if self.hwnd:
             self.user.DestroyWindow(self.hwnd)
             self.hwnd = None
+        self._window_proc = None
         if self.memory_dc and self.original_bitmap:
             self.gdi.SelectObject(self.memory_dc, self.original_bitmap)
         if self.bitmap:

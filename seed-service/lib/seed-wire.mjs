@@ -11,7 +11,9 @@ const ORDERS = [[1,2,3],[1,3,2],[2,1,3],[2,3,1],[3,1,2],[3,2,1]];
 const ACTIONS_V5 = [...ACTIONS, ['execute',1,0,1,1,true], ['skill_count',1,0,1,20,true], ['ultimate_count',1,0,1,20,true], ['dodge',1,0,1,1,true], ['switch_2',1,0,1,1,true], ['switch_3',1,0,1,1,true]];
 const ACTIONS_V6 = [...ACTIONS_V5, ['heavy_seconds',1,0,.2,30,false], ['switch_1',1,0,1,1,true], ['jump',1,0,1,1,true]];
 const ACTIONS_V7 = [...ACTIONS_V6, ['skill_hold',1,0,.2,1,false]];
-export const supportedActions = ACTIONS_V7.map(([kind]) => kind);
+const ACTIONS_V8 = [...ACTIONS_V7, ['echo_count',1,0,1,20,true]];
+const NAMED_ACTIONS = {WWBS5:ACTIONS_V5, WWBS6:ACTIONS_V6, WWBS7:ACTIONS_V7, WWBS8:ACTIONS_V8};
+export const supportedActions = ACTIONS_V8.map(([kind]) => kind);
 
 export function crc32(buffer) {
   let crc = 0xffffffff;
@@ -24,9 +26,9 @@ export function crc32(buffer) {
 
 export function readSeed(seed) {
   if (typeof seed !== 'string' || seed.length > 24000) throw new Error('种子过长或格式错误');
-  const match = /^【([^【】\r\n]+)】(WWBS7|WWBS6|WWBS5|(?:WWBS)?4)\.([A-Za-z0-9_-]+)$/.exec(seed.trim());
+  const match = /^【([^【】\r\n]+)】(WWBS[5-8]|(?:WWBS)?4)\.([A-Za-z0-9_-]+)$/.exec(seed.trim());
   if (!match) throw new Error('请上传当前版本生成的完整种子');
-  const actions = match[2] === 'WWBS7' ? ACTIONS_V7 : match[2] === 'WWBS6' ? ACTIONS_V6 : match[2] === 'WWBS5' ? ACTIONS_V5 : ACTIONS;
+  const actions = NAMED_ACTIONS[match[2]] ?? ACTIONS;
   const name = match[1];
   if (name.trim() !== name || Array.from(name).length > 10 || /[\u0000-\u001f]/.test(name)) throw new Error('种子名称须为1到10个字');
   const packet = Buffer.from(match[3], 'base64url');

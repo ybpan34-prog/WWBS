@@ -31,6 +31,7 @@ ACTION_SPECS = {
     "execute": ("点击F键处决", "按排轴顺序点击一次 F 键", 1, 1),
     "skill_count": ("施放技能（按次数）", "每次驻场按顺序施放指定次数，默认一次，不循环触发", 1, 20),
     "ultimate_count": ("施放大招（按次数）", "每次驻场按顺序施放指定次数，默认一次，不循环触发", 1, 20),
+    "echo_count": ("施放声骸（按次数）", "每次驻场按顺序按 Q 指定次数，默认一次，不循环触发", 1, 20),
 }
 
 DEFAULT_VALUES = {
@@ -39,14 +40,15 @@ DEFAULT_VALUES = {
     "skill": (1, 5), "skill_hold": (1, 0), "ultimate": (1, 15), "echo": (1, 20),
     "approach": (0.09, 0.75), "wait": (1, 0),
     "execute": (1, 0), "dodge": (1, 0), "skill_count": (1, 0), "ultimate_count": (1, 0),
+    "echo_count": (1, 0),
     "switch_1": (1, 0), "switch_2": (1, 0), "switch_3": (1, 0),
 }
 COMBAT_MODES = {"combat_4c": "4C 刷取", "daily": "一键日常", "tower": "自动战斗", "forgery": "凝素领域"}
 SLOT_NAMES = {1: "一号位", 2: "二号位", 3: "三号位"}
 MAX_PRESET_NAME = 64
 PERIODIC_ACTIONS = frozenset({"skill", "ultimate", "echo"})
-COUNTED_CASTS = {"skill_count": "skill", "ultimate_count": "ultimate"}
-WINDUP_ACTIONS = PERIODIC_ACTIONS | COUNTED_CASTS.keys() | {"skill_hold", "heavy_count", "heavy_seconds"}
+COUNTED_CASTS = {"skill_count": "skill", "ultimate_count": "ultimate", "echo_count": "echo"}
+WINDUP_ACTIONS = PERIODIC_ACTIONS | {"skill_count", "ultimate_count", "skill_hold", "heavy_count", "heavy_seconds"}
 SWITCH_ACTIONS = {"switch_1": 1, "switch_2": 2, "switch_3": 3}
 
 
@@ -335,6 +337,7 @@ class RotationClock:
         self.module_windup = module_windup
         self.module_gap = 0. if module_windup else self.MODULE_GAP
         self._pending_windup = None
+        self._skip_next_windup = False
 
     def _next_slot(self, now):
         for distance in range(1, len(self.slots)+1):
@@ -355,18 +358,22 @@ class RotationClock:
         self.cast_ready_at = now
         self.in_ordered_pass = True
         self._pending_windup = None
+        self._skip_next_windup = False
 
     def switch_to(self, slot, now):
         if slot != self.slot:
             self._enter_slot(slot, now)
             self.needs_select = False
+            self.start_visit(now, after_switch=True)
+            return True
+        return False
 
     def defer_cast_followup(self, now, delay):
         """Keep input cadence without blocking clicks or screenshot decisions."""
         self.cast_ready_at = min(self.visit_deadline, now+max(0, delay))
 
     def finish_module_action(self, item, now):
-        if item["kind"] == "idle_attack":
+        if item["kind"] in {"idle_attack", "echo_count"}:
             return
         if self.active and self.active[0] is item:
             _, deadline = self.active
@@ -384,6 +391,9 @@ class RotationClock:
             self.visit_deadline += self.module_gap
 
     def _windup_pending(self, item, now):
+        if self._skip_next_windup:
+            self._skip_next_windup = False
+            return False
         if not self.module_windup or item['kind'] not in WINDUP_ACTIONS:
             return False
         if self._pending_windup is None or self._pending_windup[0] != item['id']:
@@ -404,9 +414,13 @@ class RotationClock:
         item = column[self.cursor]
         return item["kind"] == "wait" and now - self.last_run[item["id"]] >= float(item["interval"])
 
-    def start_visit(self, now):
+    def start_visit(self, now, *, after_switch=False):
         """Count the full visit only after the requested character is selected."""
         self.visit_deadline = now + float(self.times[str(self.slot)])
+        if after_switch:
+            self.module_ready_at = self.cast_ready_at = now
+            self._pending_windup = None
+            self._skip_next_windup = True
 
     def next_action(self, now):
         if now < self.module_ready_at:
@@ -436,7 +450,7 @@ class RotationClock:
                 if now < self.next_attack:
                     return None
                 self.remaining -= 1
-                self.next_attack = now + self.attack_interval
+                self.next_attack = now if kind == "echo_count" else now + self.attack_interval
                 return {"kind": COUNTED_CASTS[kind], "module": item}
             if kind == "wait" and now < deadline:
                 return None
@@ -468,7 +482,7 @@ class RotationClock:
             if kind in COUNTED_CASTS:
                 self.active = (item, self.visit_deadline)
                 self.remaining = int(item["value"])-1
-                self.next_attack = now + self.attack_interval
+                self.next_attack = now if kind == "echo_count" else now + self.attack_interval
                 return {"kind": COUNTED_CASTS[kind], "module": item}
             if kind in {"attack_count", "jump_attack", "attack_seconds", "heavy_count", "wait"}:
                 self.active = (item, min(self.visit_deadline, now + float(item["value"])))

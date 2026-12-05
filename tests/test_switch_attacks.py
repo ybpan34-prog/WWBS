@@ -14,6 +14,7 @@ class Controller:
         self.press_key=Mock(side_effect=self.switch)
         self.release_keys=Mock()
         self.hold_left_button=Mock()
+        self.middle_click=Mock()
     def switch(self,key,_duration):
         self.slot=int(key)
     def active_character_slot(self,_path):
@@ -57,6 +58,7 @@ class SwitchAttackTests(unittest.TestCase):
                     time.sleep(.08)
                     self.assertEqual(len(controller.clicks),count)
                     controller.hold_left_button.assert_not_called()
+                    self.assertEqual(controller.middle_click.call_count, int(outcome=='confirmed'))
                 finally:
                     worker.close()
 

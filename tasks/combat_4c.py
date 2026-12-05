@@ -326,53 +326,67 @@ class Combat4CTask:
                     attack_interval=self.MAIN_ATTACK_CLICK_INTERVAL,
                     on_error=lambda exc: self.log(f'    切人确认时普攻失败：{exc}'))
             try:
-                return self._confirm_rotation_slot(slot, worker)
+                switched = self._confirm_rotation_slot(slot, worker)
             finally:
                 if owned:
                     worker.close()
                 else:
                     worker.pause()
+            if switched is None or self.stop_event.is_set() or self._rotation_battle_finished:
+                return False
+            if switched:
+                self.controller.middle_click()
+            return not self.stop_event.is_set() and not self._rotation_battle_finished
+        return self._switch_rotation_slot_by_key(slot)
+
+    def _switch_rotation_slot_by_key(self, slot: int) -> bool:
+        if self.stop_event.is_set() or self._rotation_battle_finished:
+            return False
         if self._rotation_slot != slot:
             self.controller.press_key(str(slot), 65)
+            if self.stop_event.is_set() or self._rotation_battle_finished:
+                return False
             self._rotation_slot = slot
-        return not self.stop_event.is_set()
+            self.controller.middle_click()
+        return not self.stop_event.is_set() and not self._rotation_battle_finished
 
-    def _confirm_rotation_slot(self, slot, worker):
+    def _confirm_rotation_slot(self, slot, worker) -> bool | None:
+        """Return whether a switch was sent, or None if the role stayed unconfirmed."""
         deadline = time.monotonic()+6.0
         attempt, observed = 0, None
         while time.monotonic() < deadline and not self.stop_event.is_set():
             observed = self._read_rotation_slot()
             if self._rotation_battle_finished or self.stop_event.is_set():
-                return False
+                return None
             if observed is None and time.monotonic() < self._combat_animation_until:
                 self._sleep_interruptible(.08)
                 continue
             if observed == slot:
                 self._sleep_interruptible(.025)
                 if self.stop_event.is_set():
-                    return False
+                    return None
                 if (self._read_rotation_slot(check_end=False) == slot and not self._rotation_battle_finished
                         and not self.stop_event.is_set()):
                     self._rotation_slot = slot
                     self.log(f"    已确认{SLOT_NAMES[slot]}上场，开始执行该角色模块。")
-                    return True
+                    return attempt > 0
                 if self._rotation_battle_finished:
-                    return False
+                    return None
             attempt += 1
             with worker.input_lock:
                 if self.stop_event.is_set() or self._rotation_battle_finished:
-                    return False
+                    return None
                 self.controller.release_keys(("W", "A", "S", "D", "SPACE", "1", "2", "3"))
                 self.controller.press_key(str(slot), 65)
             worker.arm_switch_confirmation(deadline)
             self.log(f"    请求切到{SLOT_NAMES[slot]}（第{attempt}次），边普攻边确认头像栏。")
             self._sleep_interruptible(.08)
         if self.stop_event.is_set():
-            return False
+            return None
         current = SLOT_NAMES.get(observed, '未识别')
         self._rotation_slot = observed or 0
         self.log(f"    未能确认切到{SLOT_NAMES[slot]}，最后识别为{current}；跳过本次角色模块，继续下一个角色。")
-        return False
+        return None
 
     def _run_rotation_action(self, action: dict | None, rotation: RotationClock,
                              skill_key: str, ultimate_key: str,
@@ -403,19 +417,23 @@ class Combat4CTask:
                 return False
             self._show_rotation_module(mode, item["id"])
             target = SWITCH_ACTIONS[kind]
-            if self._rotation_slot != target:
-                self.controller.press_key(str(target), 65)
-                self._rotation_slot = target
-            rotation.switch_to(target, time.monotonic())
-            rotation.finish_module_action(item, time.monotonic())
+            switched = self._rotation_slot != target
+            if not self._switch_rotation_slot_by_key(target):
+                return False
+            now = time.monotonic()
+            if not rotation.switch_to(target, now):
+                if switched:
+                    rotation.start_visit(now, after_switch=True)
+                else:
+                    rotation.finish_module_action(item, now)
             return not self.stop_event.is_set()
         slot = item.get("slot", 1)
+        previous_slot = self._rotation_slot
         if daily:
             if self.stop_event.is_set() or self._rotation_battle_finished:
                 return False
-            if self._rotation_slot != slot:
-                self.controller.press_key(str(slot), 65)
-                self._rotation_slot = slot
+            if not self._switch_rotation_slot_by_key(slot):
+                return False
         elif not self._select_rotation_slot(slot, verify=kind == "select_slot"):
             if self.stop_event.is_set() or self._rotation_battle_finished:
                 return False
@@ -426,7 +444,7 @@ class Combat4CTask:
             return False
         if kind == "select_slot":
             self._show_rotation_module(mode, None, between_actions=True)
-            rotation.start_visit(time.monotonic())
+            rotation.start_visit(time.monotonic(), after_switch=previous_slot != slot)
             return True
         if kind == "wait":
             self._show_rotation_module(mode, item["id"])
@@ -455,6 +473,8 @@ class Combat4CTask:
             self.controller.press_key("F", 65)
         elif kind == "dodge":
             self.controller.right_click()
+        elif kind == "echo" and item["kind"] == "echo_count":
+            self.controller.press_key("Q", 120)
         elif kind in {"skill", "ultimate", "echo"}:
             if self.stop_event.is_set():
                 return False

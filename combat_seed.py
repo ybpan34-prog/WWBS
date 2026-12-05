@@ -29,6 +29,7 @@ LEGACY_NAMED_PREFIX = '4.'
 EXTENDED_NAMED_PREFIX = 'WWBS5.'
 EXPANDED_NAMED_PREFIX = 'WWBS6.'
 HOLD_NAMED_PREFIX = 'WWBS7.'
+ECHO_NAMED_PREFIX = 'WWBS8.'
 MAX_SEED_NAME = 10
 # Frozen WWBS4 data layout: name flag, order, times and action headers.
 NAMED_DICT = bytes.fromhex('00000019000f00050f00050607086901232569011422292269011e27690150600064')
@@ -48,6 +49,7 @@ EXTENDED_ACTIONS = SHORT_ACTIONS + (("execute", 1, 0), ("skill_count", 1, 0), ("
                                    ("dodge", 1, 0), ("switch_2", 1, 0), ("switch_3", 1, 0))
 EXPANDED_ACTIONS = EXTENDED_ACTIONS + (("heavy_seconds", 1, 0), ("switch_1", 1, 0), ("jump", 1, 0))
 HOLD_ACTIONS = EXPANDED_ACTIONS + (("skill_hold", 1, 0),)
+ECHO_ACTIONS = HOLD_ACTIONS + (("echo_count", 1, 0),)
 
 
 def _checked_preset(preset: dict) -> dict:
@@ -121,7 +123,9 @@ def export_seed(preset: dict, *, seed_name: str | None = None) -> str:
     legacy_kinds = {kind for kind, _, _ in SHORT_ACTIONS}
     extended_kinds = {kind for kind, _, _ in EXTENDED_ACTIONS}
     used_kinds = {item['kind'] for item in checked['modules']}
-    if 'skill_hold' in used_kinds:
+    if 'echo_count' in used_kinds:
+        prefix, actions = ECHO_NAMED_PREFIX, ECHO_ACTIONS
+    elif 'skill_hold' in used_kinds:
         prefix, actions = HOLD_NAMED_PREFIX, HOLD_ACTIONS
     elif used_kinds <= legacy_kinds:
         prefix, actions = NAMED_PREFIX, SHORT_ACTIONS
@@ -333,7 +337,7 @@ def decode_seed(seed: str) -> dict:
                 raise ValueError('种子名称不完整')
             name = seed[1:end].replace('\r', '').replace('\n', '').replace('\t', '')
             body = re.sub(formatting, '', ''.join(seed[end+1:].split()))
-            for prefix, actions in ((HOLD_NAMED_PREFIX, HOLD_ACTIONS),
+            for prefix, actions in ((ECHO_NAMED_PREFIX, ECHO_ACTIONS), (HOLD_NAMED_PREFIX, HOLD_ACTIONS),
                                     (EXPANDED_NAMED_PREFIX, EXPANDED_ACTIONS),
                                     (EXTENDED_NAMED_PREFIX, EXTENDED_ACTIONS),
                                     (NAMED_PREFIX, SHORT_ACTIONS), (LEGACY_NAMED_PREFIX, SHORT_ACTIONS)):

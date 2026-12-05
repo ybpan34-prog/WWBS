@@ -12,6 +12,58 @@ from combat_seed import decode_seed, export_seed
 
 
 class CountedCastTests(unittest.TestCase):
+    def test_counted_echo_has_no_windup_repeat_gap_or_followup_delay(self):
+        echo = dict(new_module("echo_count"), value=2)
+        for windup in (0., .3):
+            with self.subTest(windup=windup):
+                clock = RotationClock([echo, new_module("dodge")], 0., module_windup=windup)
+                self.assertEqual(clock.next_action(0.)["kind"], "select_slot")
+                controller = Mock()
+                runner = app.TaskRunner(controller, Mock())
+                runner._sleep_interruptible = Mock()
+                with patch("tasks.combat_4c.time.monotonic", return_value=.01):
+                    for _ in range(2):
+                        action = clock.next_action(.01)
+                        self.assertEqual(action["kind"], "echo")
+                        runner._run_rotation_action(action, clock, "E", "R", threading.Event(),
+                                                    threading.Lock(), daily=True)
+                    self.assertEqual(clock.next_action(.01)["kind"], "dodge")
+                runner._sleep_interruptible.assert_not_called()
+                self.assertEqual([call.args for call in controller.press_key.call_args_list], [("Q", 120)]*2)
+
+    def test_counted_echo_sends_q_three_times_and_legacy_echo_keeps_its_interval(self):
+        counted = dict(new_module("echo_count"), value=3)
+        repeating = dict(new_module("echo"), interval=2)
+        preset = default_store()["presets"][0]
+        preset["modules"] = [counted, repeating]
+        seed = export_seed(preset)
+        self.assertIn("】WWBS8.", seed)
+        restored = decode_seed(seed)["modules"]
+        self.assertEqual([(m["kind"], m["value"], m["interval"]) for m in restored],
+                         [("echo_count", 3, 0), ("echo", 1, 2)])
+        preset["modules"] = [repeating]
+        legacy = export_seed(preset)
+        self.assertIn("】WWBS4.", legacy)
+        self.assertEqual(decode_seed(legacy)["modules"][0]["interval"], 2)
+        self.assertIn("echo_count", app.ADDABLE_ROTATION_ACTIONS)
+        self.assertNotIn("echo", app.ADDABLE_ROTATION_ACTIONS)
+
+        controls = Mock()
+        runner = app.TaskRunner(controls, Mock())
+        runner._sleep_interruptible = Mock()
+        clock = RotationClock([counted, repeating], 0., slot_times={"1": 8}, module_windup=.3)
+        enabled, lock = threading.Event(), threading.Lock()
+        by_id = {counted["id"]: 0, repeating["id"]: 0}
+        with patch("tasks.combat_4c.time.monotonic") as now:
+            for tick in range(80):
+                now.return_value = tick*.05
+                action = clock.next_action(now.return_value)
+                if action and action["kind"] == "echo":
+                    by_id[action["module"]["id"]] += 1
+                runner._run_rotation_action(action, clock, "E", "R", enabled, lock, daily=True)
+        self.assertEqual(by_id, {counted["id"]: 3, repeating["id"]: 2})
+        self.assertEqual([call.args for call in controls.press_key.call_args_list], [("Q", 120)]*5)
+
     def test_counts_run_once_per_visit_in_order_and_looping_casts_still_repeat(self):
         modules = [new_module(k) for k in ('skill_count', 'execute', 'ultimate_count', 'skill')]
         modules[0]['value'] = 3
@@ -109,10 +161,11 @@ class CountedCastTests(unittest.TestCase):
             with patch('tasks.combat_4c.time.monotonic', return_value=tick):
                 runner._run_rotation_action(clock.next_action(tick), clock, 'E', 'R',
                                             threading.Event(), threading.Lock())
+            if tick == .2:
+                self.assertAlmostEqual(clock.visit_deadline, 4.2)
         self.assertEqual([call.args for call in runner.controller.press_key.call_args_list],
                          [('2', 65), ('3', 65)])
         self.assertEqual(clock.slot, 3)
-        self.assertAlmostEqual(clock.visit_deadline, 4.2)
         runner.controller.right_click.assert_called_once_with()
         self.assertEqual(runner._select_rotation_slot.call_count, 1)
         preset = default_store()['presets'][0]

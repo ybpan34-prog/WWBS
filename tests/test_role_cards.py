@@ -111,19 +111,45 @@ class RoleCardUiTests(unittest.TestCase):
         heading.event_generate("<B1-Motion>", x=15, y=15, rootx=drop_x, rooty=y+30)
         self.root.update()
         ghost = heading._drag_ghost
+        placeholder = heading._placeholder
         self.assertEqual((ghost.winfo_rootx(), ghost.winfo_rooty()), (drop_x-ox, y+30-oy))
+        self.assertEqual((ghost.winfo_width(), ghost.winfo_height()), (shell.winfo_width(), shell.winfo_height()))
+        self.assertEqual((placeholder.winfo_width(), placeholder.winfo_height()),
+                         (shell.winfo_width(), shell.winfo_height()))
+        self.assertIn("松开即可放到此处", [placeholder.itemcget(item, "text")
+                                        for item in placeholder.find_all() if placeholder.type(item) == "text"])
+        preview, = ghost.winfo_children()
+        self.assertTrue(any(child.winfo_children() for child in preview.winfo_children()))
         self.assertIsNone(self.root.grab_current())
         self.root.event_generate("<ButtonRelease-1>")
         self.root.update()
         self.assertFalse(ghost.winfo_exists())
+        self.assertFalse(placeholder.winfo_exists())
         saved = load_store(self.path)["presets"][0]
-        self.assertEqual(saved["slot_order"], [3, 1, 2])
+        expected = before["presets"][0]["slot_order"].copy()
+        destination = expected.index(1)
+        expected.remove(3)
+        expected.insert(destination, 3)
+        self.assertEqual(saved["slot_order"], expected)
         self.assertEqual(saved["modules"], before["presets"][0]["modules"])
         self.assertEqual(saved["slot_times"], before["presets"][0]["slot_times"])
-        positions = [self.ui._rotation_columns[n]["shell"].winfo_x() for n in (3, 1, 2)]
+        positions = [self.ui._rotation_columns[n]["shell"].winfo_x() for n in expected]
         self.assertEqual(positions, sorted(positions))
 
+    def test_named_preset_portraits_follow_slot_numbers_in_reversed_columns(self):
+        preset = self.ui._rotation_current_preset()
+        preset["name"], preset["slot_order"] = "绯守维", [3, 2, 1]
+        self.ui._rotation_rebuild_cards()
+        self.root.update()
+        for slot, name in enumerate(("绯雪", "守岸人", "维里奈"), 1):
+            widget = self.ui._rotation_columns[slot]["header"]
+            pictures = [item for item in widget.find_all() if widget.type(item) == "image"]
+            self.assertEqual(len(pictures), 1)
+            self.assertEqual(widget.itemcget(pictures[0], "image"),
+                             str(self.ui._rotation_portrait_images[name, 30]))
+
     def test_escape_and_clicking_title_do_not_reorder_or_leave_ghost(self):
+        before = self.ui._rotation_current_preset()["slot_order"].copy()
         header = self.ui._rotation_columns[3]["header"]
         header.event_generate("<ButtonPress-1>", x=40, y=15)
         header.event_generate("<B1-Motion>", x=70, y=20)
@@ -132,11 +158,13 @@ class RoleCardUiTests(unittest.TestCase):
         header.event_generate("<B1-Motion>", x=70, y=20)
         self.root.update()
         ghost = header._drag_ghost
+        placeholder = header._placeholder
         self.root.focus_force()
         self.root.event_generate("<Escape>")
         self.root.update()
         self.assertFalse(ghost.winfo_exists())
-        self.assertEqual(self.ui._rotation_current_preset()["slot_order"], [1, 2, 3])
+        self.assertFalse(placeholder.winfo_exists())
+        self.assertEqual(self.ui._rotation_current_preset()["slot_order"], before)
 
     def test_cross_deletes_only_target_and_orphan_release_is_ignored(self):
         before = self.ui._rotation_current_preset()["modules"]
