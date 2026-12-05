@@ -97,6 +97,38 @@ class RoleCardUiTests(unittest.TestCase):
         self.config_patch.stop()
         self.tmp.cleanup()
 
+    def test_full_flow_view_zooms_and_edits_the_same_preset_then_returns(self):
+        preset = self.ui._rotation_current_preset()
+        preset["slot_order"] = [3, 2, 1]
+        preset["modules"] = [new_module("attack_count", slot) for slot in (1, 2, 3) for _ in range(18)]
+        first = preset["modules"][0]["id"]
+        self.ui._rotation_rebuild_cards()
+        self.root.update()
+        original = self.ui._rotation_cards[first]
+        normal_height = original.winfo_height()
+        self.ui._rotation_overview_button.invoke()
+        self.root.update()
+        self.assertEqual(self.root.state(), "zoomed")
+        self.assertTrue(self.ui._rotation_overview_controls.winfo_ismapped())
+        self.assertLess(original.winfo_height(), normal_height)
+        self.assertEqual([self.ui._rotation_columns[slot]["shell"].grid_info()["column"]
+                          for slot in (3, 2, 1)], [0, 1, 2])
+        compact_height = original.winfo_height()
+        self.ui._rotation_zoom_overview(1)
+        self.root.update()
+        self.assertGreater(original.winfo_height(), compact_height)
+        with patch.object(self.ui, "_rotation_edit") as edit:
+            original.event_generate("<ButtonPress-1>", x=65, y=15)
+            original.event_generate("<ButtonRelease-1>", x=65, y=15)
+            edit.assert_called_once_with(first)
+        self.ui._rotation_drop(first, 2, 0)
+        self.assertEqual(load_store(self.path)["presets"][0]["modules"][17]["id"], first)
+        self.ui._rotation_overview_button.invoke()
+        self.root.update()
+        self.assertEqual(self.root.state(), "normal")
+        self.assertFalse(self.ui._rotation_overview_controls.winfo_ismapped())
+        self.assertEqual(self.ui._rotation_cards[first].winfo_height(), normal_height)
+
     def test_whole_role_drag_follows_pointer_and_keeps_contents_and_times(self):
         before = validate_store(self.ui.rotation_store)
         heading = self.ui._rotation_columns[3]["header"]

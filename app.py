@@ -113,7 +113,7 @@ TEMPLATES_DIR = APP_DIR / "templates"
 DEFAULT_GROUP_KEY = "default"
 APP_ICON = APP_DIR / "wwbs.ico"
 APP_VERSION = "1.6.6"
-APP_BUILD = 4
+APP_BUILD = 5
 COMBAT_PRESETS_CONFIG = (Path(sys.executable).resolve().parent
                          if getattr(sys, "frozen", False) else APP_DIR) / "combat-presets.json"
 RUN_NOTICE_DIR = APP_DIR / "assets" / "run-notice"
@@ -2240,6 +2240,9 @@ class App:
         tabs_shell, self.tabs = self._rounded_panel(
             self.root, padding=0, color=COLORS["panel"], outer_color=COLORS["app_bg"])
         tabs_shell.pack(fill=BOTH, expand=True, padx=24, pady=(0, 22))
+        self._rotation_page_shell = tabs_shell
+        self._rotation_window_chrome = tuple(widget for widget in (
+            getattr(self, "theme_banner", None), self.header, nav, summary_shell) if widget is not None)
         self.tabs.columnconfigure(0, weight=1)
         self.tabs.rowconfigure(0, weight=1)
 
@@ -3208,6 +3211,8 @@ class App:
 
     def _select_top_tab(self, index: int) -> None:
         self._close_rounded_picker()
+        if index != 1 and getattr(self, "_rotation_overview", False):
+            self._rotation_toggle_overview()
         previous = getattr(self, '_visible_top_tab', None)
         if previous == index:
             return
@@ -4269,6 +4274,8 @@ class App:
             header = column.get("header")
             if header is not None:
                 header._paint_preview(header, header.winfo_width())
+        if getattr(self, "_rotation_overview", False):
+            self._rotation_refresh_view_size()
 
     def _rotation_portrait_photo(self, name, size):
         if not hasattr(self, "_rotation_portrait_images"):
@@ -4371,6 +4378,26 @@ class App:
             if placeholder:
                 target.create_text(width/2, height/2, text="拖动中", fill=COLORS["muted"])
                 return
+            scale = getattr(self, "_rotation_card_scale", 1.)
+            if scale != 1.:
+                from rotation_overlay import action_title
+
+                small = scale < .7
+                center = height//2 if small else round(25*scale)
+                for y in (center-5, center, center+5):
+                    target.create_oval(13, y, 16, y+3, fill=COLORS["muted"], outline="")
+                target.create_text(27, center, text=action_title(item), anchor="w",
+                                   width=max(65, width-92),
+                                   font=(FONT_FAMILY, max(8, round(11*scale)), "bold"),
+                                   fill=COLORS["text"], tags="title")
+                if not small:
+                    target.create_text(27, round(45*scale), text=detail, anchor="w",
+                                       width=max(65, width-82), font=(FONT_FAMILY, max(8, round(9*scale))),
+                                       fill=COLORS["muted"], tags="detail")
+                target.create_text(width-14, center, text="›", font=(FONT_FAMILY, 14), fill=COLORS["text"])
+                target.create_text(width-37, center, text="×", font=(FONT_FAMILY, 12),
+                                   fill=COLORS["muted"], tags="remove")
+                return
             for y in (25, 31, 37):
                 target.create_oval(17, y, 20, y+3, fill=COLORS["muted"], outline="")
             target.create_text(36, 16, text=title, anchor="nw", width=max(60, width-102),
@@ -4385,6 +4412,15 @@ class App:
         def draw(hover=False):
             width = max(180, card.winfo_width())
             height = int(card.cget("height"))
+            scale = getattr(self, "_rotation_card_scale", 1.)
+            spacing = 8 if scale == 1. else max(3, round(8*scale))
+            card.pack_configure(pady=(0, spacing))
+            if scale != 1.:
+                needed = max(25, round(84*scale)) if scale >= .7 else max(25, round(58*scale))
+                if height != needed:
+                    card.configure(height=needed)
+                paint(card, width, needed, hover, getattr(card, "_drag_started", False))
+                return
             paint(card, width, height, hover, getattr(card, "_drag_started", False))
             if not getattr(card, "_drag_started", False):
                 needed = max(84, card.bbox("detail")[3]+16)
@@ -4393,6 +4429,8 @@ class App:
                     paint(card, width, needed, hover)
 
         def over_remove(event):
+            if getattr(self, "_rotation_card_scale", 1.) != 1.:
+                return card.winfo_width()-49 <= event.x < card.winfo_width()-25 and 0 <= event.y < card.winfo_height()
             return card.winfo_width()-60 <= event.x < card.winfo_width()-30 and 12 <= event.y <= 50
 
         def press(event):
@@ -4499,6 +4537,7 @@ class App:
         card.bind("<Enter>", lambda _event: draw(True))
         card.bind("<Leave>", lambda _event: draw())
         card._paint_preview = paint
+        card._refresh_rotation_size = draw
         card.bind("<Motion>", lambda event: card.configure(cursor="hand2" if event.x < 30 or over_remove(event) else "arrow"))
         card.bind("<ButtonPress-1>", press)
         card.bind("<B1-Motion>", motion)
@@ -4511,6 +4550,89 @@ class App:
         for index, slot in enumerate(order):
             self._rotation_columns[slot]["shell"].grid(
                 row=0, column=index, sticky="nsew", padx=(0, 8) if index < 2 else 0)
+
+    def _rotation_refresh_view_size(self, _event=None):
+        if not getattr(self, "_rotation_overview", False):
+            return
+        scale = self._rotation_view_zoom
+        if scale is None:
+            columns = self._rotation_columns
+            lengths = {slot: 0 for slot in columns}
+            for module in self._rotation_current_preset()["modules"]:
+                lengths[module["slot"]] += 1
+            heights = [column["canvas"].winfo_height()/max(1, lengths[slot])
+                       for slot, column in columns.items()]
+            available = min(heights)
+            if available >= 94:
+                scale = 1.
+            elif available >= 68:
+                scale = min(.99, (available-1)/92)
+            else:
+                scale = min(.69, max(.40, (available-5)/58))
+        self._rotation_set_card_scale(round(scale, 2))
+        self._rotation_zoom_label.set(f"{round(scale*100)}%")
+
+    def _rotation_set_card_scale(self, scale):
+        if getattr(self, "_rotation_card_scale", 1.) != scale:
+            self._rotation_card_scale = scale
+            for card in self._rotation_cards.values():
+                card._refresh_rotation_size()
+
+    def _rotation_zoom_overview(self, steps=0):
+        if steps:
+            scale = getattr(self, "_rotation_card_scale", 1.)
+            self._rotation_view_zoom = min(1.25, max(.40, round(scale + steps*.1, 2)))
+        else:
+            self._rotation_view_zoom = None
+        self._rotation_refresh_view_size()
+
+    def _rotation_escape_overview(self, _event=None):
+        if (getattr(self, "_active_rounded_picker", None) is not None
+                or any(getattr(card, "_drag_started", False) for card in self._rotation_cards.values())
+                or any(getattr(column["header"], "_drag_ghost", None) for column in self._rotation_columns.values())):
+            return None
+        self._rotation_toggle_overview()
+        return "break"
+
+    def _rotation_toggle_overview(self):
+        self._close_rounded_picker()
+        if getattr(self, "_rotation_overview", False):
+            self._rotation_overview = False
+            self.root.unbind("<Escape>", self._rotation_overview_escape)
+            self._rotation_overview_controls.pack_forget()
+            for widget, options, before in self._rotation_hidden_sections:
+                widget.pack(**options, before=before)
+            self._rotation_set_card_scale(1.)
+            self._rotation_page_title.set("战斗排轴")
+            self._rotation_overview_button.configure(text="查看完整流程")
+            self.root.state(self._rotation_previous_window_state)
+            for slot, offset in self._rotation_previous_scroll.items():
+                self._rotation_columns[slot]["canvas"].yview_moveto(offset)
+            return
+
+        self._rotation_overview = True
+        self._rotation_previous_window_state = self.root.state()
+        self._rotation_previous_scroll = {slot: column["canvas"].yview()[0]
+                                          for slot, column in self._rotation_columns.items()}
+        self._rotation_hidden_sections = []
+        sections = [(widget, getattr(self, "_rotation_page_shell", None))
+                    for widget in getattr(self, "_rotation_window_chrome", ())]
+        for widget, before in (*sections, *self._rotation_normal_sections):
+            if widget.winfo_manager() == "pack":
+                options = widget.pack_info()
+                options.pop("in", None)
+                self._rotation_hidden_sections.append((widget, options, before))
+                widget.pack_forget()
+        self._rotation_page_title.set("战斗排轴 · 完整流程")
+        self._rotation_overview_button.configure(text="返回排轴")
+        self._rotation_overview_controls.pack(side=RIGHT, padx=(0, 12))
+        self._rotation_view_zoom = None
+        self._rotation_overview_escape = self.root.bind("<Escape>", self._rotation_escape_overview, add="+")
+        self.root.state("zoomed")
+        self.rotation_scroll_canvas.yview_moveto(0)
+        for column in self._rotation_columns.values():
+            column["canvas"].yview_moveto(0)
+        self._rotation_refresh_view_size()
 
     def _rotation_drop_column(self, slot: int, index: int) -> None:
         if not self._rotation_save():
@@ -4681,9 +4803,10 @@ class App:
         return header
 
     def _build_rotation_tab(self) -> None:
+        self._rotation_page_title = StringVar(value="战斗排轴")
         title_row = Frame(self.rotation_tab, bg=COLORS["panel"])
         title_row.pack(fill=X)
-        Label(title_row, text="战斗排轴", font=(FONT_FAMILY, 15, "bold"),
+        Label(title_row, textvariable=self._rotation_page_title, font=(FONT_FAMILY, 15, "bold"),
               bg=COLORS["panel"], fg=COLORS["text"]).pack(side=LEFT)
         self.rotation_overlay_enabled = BooleanVar(
             value=self._read_ui_preferences().get("rotation_overlay_enabled") is not False)
@@ -4717,9 +4840,23 @@ class App:
         self.rotation_modes_parent = Frame(modes_body, bg=COLORS["panel_alt"])
         self.rotation_modes_parent.pack(fill=X)
         self._rotation_refresh_modes()
-        status = Label(self.rotation_tab, textvariable=self.rotation_status, bg=COLORS["panel"], fg=COLORS["muted"],
+        overview_row = Frame(self.rotation_tab, bg=COLORS["panel"])
+        overview_row.pack(fill=X, pady=(0, 8))
+        self._rotation_overview_button = self._ui_button(
+            overview_row, text="查看完整流程", command=self._rotation_toggle_overview)
+        self._rotation_overview_button.pack(side=RIGHT)
+        self._rotation_zoom_label = StringVar(value="100%")
+        zoom = self._rotation_overview_controls = Frame(overview_row, bg=COLORS["panel"])
+        for title, steps in (("适应窗口", 0), ("－", -1)):
+            self._ui_button(zoom, text=title, command=lambda offset=steps: self._rotation_zoom_overview(offset)).pack(
+                side=LEFT, padx=(0, 4))
+        Label(zoom, textvariable=self._rotation_zoom_label, bg=COLORS["panel"],
+              fg=COLORS["text"], width=5).pack(side=LEFT)
+        self._ui_button(zoom, text="＋", command=lambda: self._rotation_zoom_overview(1)).pack(side=LEFT)
+        self._rotation_normal_sections = ((help_text, toolbar), (modes_shell, overview_row))
+        status = Label(overview_row, textvariable=self.rotation_status, bg=COLORS["panel"], fg=COLORS["muted"],
                        justify=LEFT, wraplength=700, anchor="w")
-        status.pack(anchor="w", fill=X, pady=(0, 8))
+        status.pack(side=LEFT, fill=X, expand=True, padx=(0, 8))
         status.bind("<Configure>", lambda e: status.configure(wraplength=max(180, e.width-4)))
         columns = Frame(self.rotation_tab, bg=COLORS["panel"])
         self._rotation_columns_parent = columns
@@ -4776,6 +4913,7 @@ class App:
             content, canvas = self._create_scrollable_tab(list_shell, padding=0, modern=True)
             self._rotation_columns[slot] = {"shell": shell, "header": header, "addition": addition,
                                             "list": content, "canvas": canvas, "scrollbar": canvas._scrollbar}
+            canvas.bind("<Configure>", self._rotation_refresh_view_size, add="+")
             self._bind_mousewheel_tree(list_shell, canvas)
         columns.rowconfigure(0, weight=1)
         self._rotation_rebuild_cards()
