@@ -130,6 +130,8 @@ class InteractionTests(unittest.TestCase):
         instance = app.App.__new__(app.App)
         instance.root = Mock()
         instance._start_named_task_real = Mock()
+        instance.four_c_location = Mock()
+        instance.four_c_location.get.return_value = "副本"
         with tempfile.TemporaryDirectory() as tmp, patch.object(app, "APP_SETTINGS_CONFIG", Path(tmp) / "settings.json"):
             app.APP_SETTINGS_CONFIG.write_text('{"shutdown_after_task": true, "four_c_count": 47}')
             with patch.object(instance, "_ask_4c_count", return_value=53) as ask:
@@ -140,7 +142,7 @@ class InteractionTests(unittest.TestCase):
             instance.auto_shutdown_enabled.get.return_value = False
             instance._save_auto_shutdown_setting()
             self.assertEqual(json.loads(app.APP_SETTINGS_CONFIG.read_text())["four_c_count"], 53)
-        instance._start_named_task_real.assert_called_once_with("4C刷取", 53)
+        instance._start_named_task_real.assert_called_once_with("4C刷取", 53, overworld=False)
 
 
 class UpdateTests(unittest.TestCase):

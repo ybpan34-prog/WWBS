@@ -174,7 +174,8 @@ class BetaUiTests(unittest.TestCase):
                     return None
                 weekly_card = card_with_title(instance.start_tab, "周常拿满奖励")
                 self.assertIsNotNone(weekly_card)
-                self.assertEqual(len(instance._start_action_cards), 7)
+                self.assertEqual(len(instance._start_action_cards), 8)
+                self.assertIn('wuwu_post', instance._start_action_cards)
                 self.assertNotIn("周常拿满星声", instance._task_hotkey_choices)
                 self.assertNotIn('lahai_blocks', instance._start_action_cards)
                 self.assertNotIn('lahai_blocks', instance._quick_task_commands)
@@ -224,7 +225,7 @@ class BetaUiTests(unittest.TestCase):
                 self.assertEqual(
                     instance._normalize_start_action_order(["daily", "daily", "unknown", "lahai_blocks"]),
                     ["daily", "weekly_rewards", "combat_4c_custom", "boss_challenge", "forgery", "tower",
-                     "second_solaris"],
+                     "second_solaris", "wuwu_post"],
                 )
                 second = instance._start_action_cards["daily"]
                 third = instance._start_action_cards["combat_4c_custom"]

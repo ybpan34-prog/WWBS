@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 from PIL import Image, ImageDraw
 
 from app import App
-from tasks.models import TaskNeedsReview
+from tasks.models import Step, TaskNeedsReview, WeeklyTask
 from tasks.runner import TaskRunner
 from tasks.second_solaris import (
     AcademyFrame, EndingCheckpoint, FestivalRoute, RewardReview, _overview_action, academy_page,
@@ -55,8 +55,7 @@ class SecondSolarisTests(unittest.TestCase):
     def test_runner_retries_once_before_reporting_review(self):
         warning = Mock()
         runner = TaskRunner(Mock(), Mock(), dry_run=False, warning=warning)
-        task = Mock()
-        task.name = '第二索拉'
+        task = WeeklyTask(name='第二索拉', steps=[Step(action='second_solaris')])
         with patch.object(runner, '_run_task_once', side_effect=[
                 TaskNeedsReview('停在学院地图'), TaskNeedsReview('仍停在学院地图')]) as run:
             with self.assertRaisesRegex(TaskNeedsReview, '仍停在学院地图'):
@@ -67,7 +66,7 @@ class SecondSolarisTests(unittest.TestCase):
 
     def test_runner_returns_on_successful_retry(self):
         runner = TaskRunner(Mock(), Mock(), dry_run=False)
-        task = Mock()
+        task = WeeklyTask(name='第二索拉', steps=[Step(action='second_solaris')])
         with patch.object(runner, '_run_task_once', side_effect=[OSError('截图被占用'), None]) as run:
             runner.run_task(task)
         self.assertEqual(run.call_count, 2)
