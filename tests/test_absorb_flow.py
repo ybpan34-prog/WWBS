@@ -40,6 +40,19 @@ class AbsorbFlowTests(unittest.TestCase):
             runner._boss_bar_track_score = Mock(return_value=.3)
             self.assertEqual(runner._inspect_4c_battle_state(screen, 1, 0), (True, "吸收"))
 
+    def test_skip_absorb_keeps_instance_restart_and_overworld_respawn(self):
+        for scene in ("", "overworld"):
+            with self.subTest(scene=scene):
+                runner = app.TaskRunner(Mock(), Mock(), dry_run=False, max_cycles=2, skip_4c_absorb=True)
+                calls = Mock()
+                runner._run_4c_battle = calls.battle
+                runner._collect_4c_reward = calls.absorb
+                runner._restart_4c_challenge = calls.restart
+                runner._wait_4c_overworld_boss = calls.respawn
+                runner._run_4c_combat(app.Step(action="combat_4c", text=scene))
+                next_step = "respawn" if scene else "restart"
+                self.assertEqual([call[0] for call in calls.mock_calls], ["battle", next_step, "battle"])
+
     def test_sidebar_hint_works_from_actual_4c_template_group(self):
         with tempfile.TemporaryDirectory() as directory:
             screen = self.screen(directory)

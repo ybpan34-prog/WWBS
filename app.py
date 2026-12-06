@@ -113,7 +113,7 @@ TEMPLATES_DIR = APP_DIR / "templates"
 DEFAULT_GROUP_KEY = "default"
 APP_ICON = APP_DIR / "wwbs.ico"
 APP_VERSION = "1.6.6"
-APP_BUILD = 5
+APP_BUILD = 6
 COMBAT_PRESETS_CONFIG = (Path(sys.executable).resolve().parent
                          if getattr(sys, "frozen", False) else APP_DIR) / "combat-presets.json"
 RUN_NOTICE_DIR = APP_DIR / "assets" / "run-notice"
@@ -1061,6 +1061,7 @@ class App:
         self.weekly_test_mode = BooleanVar(value=self._load_app_flag("weekly_test_mode"))
         self.story_skip_enabled = BooleanVar(value=False)
         self.four_c_location = StringVar(value="副本")
+        self.skip_4c_absorb = BooleanVar(value=self._read_ui_preferences().get("skip_4c_absorb") is True)
         self.forgery_target = StringVar(value=FORGERY_ZONES[0])
         self.forgery_count = StringVar(value="1")
         self.pet_size = StringVar(value=f"{self._load_pet_size_percent()}%")
@@ -2836,7 +2837,7 @@ class App:
     @staticmethod
     def _normalize_start_action_order(saved) -> list[str]:
         defaults = ["weekly_rewards", "daily", "combat_4c_custom", "boss_challenge", "forgery", "tower",
-                    "second_solaris"]
+                    "second_solaris", "wuwu_post"]
         if not isinstance(saved, list):
             return defaults
         ordered = []
@@ -2866,6 +2867,12 @@ class App:
             self._save_ui_preferences(start_action_order=self._start_action_order)
         except OSError as exc:
             self._log(f"保存快捷任务顺序失败：{exc}")
+
+    def _save_4c_absorb_preference(self) -> None:
+        try:
+            self._save_ui_preferences(skip_4c_absorb=self.skip_4c_absorb.get())
+        except OSError as exc:
+            self._log(f"保存「不吸收声骸」设置失败：{exc}")
 
     def _repack_start_action_cards(self) -> None:
         for card in self._start_action_cards.values():
@@ -2930,12 +2937,19 @@ class App:
         control_rows = []
         for index, (label, variable, values, on_change) in enumerate(controls):
             row = Frame(card, bg=COLORS["panel_alt"])
-            if label:
+            is_toggle = isinstance(variable, BooleanVar)
+            if label and not is_toggle:
                 Label(
                     row, text=label, width=4, anchor="w",
                     bg=COLORS["panel_alt"], fg=COLORS["muted"],
                 ).pack(side=LEFT)
-            if values is None:
+            if is_toggle:
+                widget = Checkbutton(
+                    row, text=label, variable=variable, command=on_change, anchor="w",
+                    bg=COLORS["panel_alt"], fg=COLORS["text"], activebackground=COLORS["panel_alt"],
+                    activeforeground=COLORS["text"], selectcolor=COLORS["panel"],
+                )
+            elif values is None:
                 widget = self._rounded_entry(row, textvariable=variable, width=8)
                 widget.bind("<Return>", on_change)
                 widget.bind("<FocusOut>", on_change, add="+")
@@ -3038,6 +3052,12 @@ class App:
                     width = card.winfo_width()
                     for index, (label, variable, values, _widget, window) in enumerate(control_rows):
                         top = row_top + index * row_step
+                        if isinstance(variable, BooleanVar):
+                            mark = "☑" if variable.get() else "☐"
+                            surface.create_text(55, top + 16, text=f"{mark} {label}", anchor="w",
+                                                fill=COLORS["text"], font=(FONT_FAMILY, 10))
+                            card.itemconfigure(window, state="hidden")
+                            continue
                         left = 55
                         if label:
                             surface.create_text(
@@ -3378,15 +3398,18 @@ class App:
             action_list, "daily", "一键日常（2轮双倍）", "先选择无音区，再运行两轮挑战",
             self._start_daily_routine, "daily", with_zone=True,
         )
+        absorb_control = ("不吸收声骸", self.skip_4c_absorb, None, self._save_4c_absorb_preference)
         self._make_start_action_card(action_list, "combat_4c_custom", "副本／大世界刷4C声骸",
                                      "进入首领战斗后启动，运行前填写次数", self._start_custom_4c, "combat_4c",
-                                     controls=(("场景", self.four_c_location, ("副本", "大世界"), lambda *_: None),))
+                                     controls=(("场景", self.four_c_location, ("副本", "大世界"), lambda *_: None),
+                                               absorb_control))
         self._make_start_action_card(
-            action_list, "boss_challenge", "战歌重奏自动刷取", "自动进本，使用4C战斗轴并吸收声骸",
+            action_list, "boss_challenge", "战歌重奏自动刷取", "自动进本并使用4C战斗轴",
             self._start_boss_challenge, "boss_challenge", controls=(
                 ("关卡", self.boss_challenge_target, tuple(BOSS_AVATARS), self._save_boss_challenge_settings),
                 ("等级", self.boss_challenge_level, BossChallengeEntrance.LEVELS, self._save_boss_challenge_settings),
                 ("次数", self.boss_challenge_count, None, self._save_boss_challenge_settings),
+                absorb_control,
             ),
         )
         self._make_start_action_card(action_list, "tower", "自动战斗", "可用于深塔挑战，大世界，海墟，聚落",
@@ -3399,6 +3422,10 @@ class App:
             action_list, "second_solaris", "第二索拉：未名之梦",
             "从学院活动页或已有存档继续，推进学年并领取限时奖励", self._start_second_solaris, "",
             warning_text="由于流程过长，很多情况只能半自动（请见谅!!）",
+        )
+        self._make_start_action_card(
+            action_list, "wuwu_post", "呜呜企划-整备", "从活动转盘页启动，自动核销已有邮币",
+            self._start_wuwu_post, "wuwu_post",
         )
         self._repack_start_action_cards()
         Label(left, text="提示：将鼠标放在无音区或键位上滚动滚轮，可快速切换选项。",
@@ -3535,10 +3562,16 @@ class App:
                 '在战斗排轴中为「凝素领域」选择预设。每轮领取一次奖励，需要补充体力时停止。',
                 parent=self.root)
             return
+        if notice_key == 'wuwu_post':
+            messagebox.showinfo('呜呜企划-整备',
+                                '在鸣潮的推荐活动中打开「呜呜企划·整备」转盘页。'
+                                '启动后逐枚核销已有邮币，余额为 0 时停止。',
+                                parent=self.root)
+            return
         if notice_key == 'boss_challenge':
             messagebox.showinfo('战歌重奏自动刷取',
                 '从可打开索拉指南的大世界开始。\n\n'
-                '选择关卡、80／90级及次数后，点击卡片标题运行。程序自动进本，使用4C战斗轴战斗并吸收声骸。\n\n'
+                '选择关卡、80／90级及次数后，点击卡片标题运行。勾选「不吸收声骸」可直接进入下一步。\n\n'
                 '每一步确认成功才继续，无法确认会停止并说明原因。此入口支持定序诸理之律、失坠困智之庭和虚妄诞生之神。',
                 parent=self.root)
             return
@@ -7302,6 +7335,16 @@ class App:
         if self._ensure_admin_for_real_run():
             self._start_worker([task])
 
+    def _start_wuwu_post(self) -> None:
+        if self.target_mode.get() != "client":
+            messagebox.showerror("模式不支持", "呜呜企划需要 PC 客户端。", parent=self.root)
+            return
+        task = WeeklyTask(name="呜呜企划-整备",
+                          steps=[Step(action="wuwu_post", label="核销全部可用呜呜邮币")])
+        self.max_cycles = None
+        self.dry_run.set(False)
+        self._start_worker([task])
+
     def _start_forgery(self) -> None:
         target = self.forgery_target.get().strip()
         try:
@@ -7511,6 +7554,7 @@ class App:
         self._last_job_options = {'max_cycles': self.max_cycles,
             'dry_run': self.dry_run.get(),
             'daily_zone': self.daily_zone.get() if hasattr(self, 'daily_zone') else '',
+            'skip_4c_absorb': self.skip_4c_absorb.get() if hasattr(self, 'skip_4c_absorb') else False,
             'boss_challenge': copy.deepcopy(getattr(self, '_boss_challenge_run', {}))}
         self._last_task_started_at = time.monotonic()
         self._manual_stop_requested = False
@@ -7578,6 +7622,7 @@ class App:
                 ),
                 daily_orb_confidence=orb_confidence(self.daily_orb_confidence.get()),
                 weekly_test_mode=self.weekly_test_mode.get(),
+                skip_4c_absorb=getattr(self, '_last_job_options', {}).get('skip_4c_absorb', False),
                 boss_challenge=(BossChallengeEntrance(**self._boss_challenge_run)
                                 if any(task.name == "战歌重奏自动刷取" for task in tasks) else None),
                 rotation_presets={mode: active_modules(rotation_snapshot, mode) for mode in COMBAT_MODES},
@@ -7641,7 +7686,7 @@ class App:
     def _handle_successful_task_completion(self) -> None:
         self._pet_feedback("review", self._event_line("task_complete"))
         if any(any(step.action in {"tower_challenge", "forgery_challenge", "story_skip",
-                                   "second_solaris"} for step in task.steps)
+                                   "second_solaris", "wuwu_post"} for step in task.steps)
                for task in getattr(self, "_last_started_tasks", [])):
             self._log("本次任务已停止输入，保持当前／结算界面，不再操作，也不自动关机。")
             return

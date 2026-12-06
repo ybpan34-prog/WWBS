@@ -3,6 +3,7 @@ from unittest.mock import Mock, patch
 
 from character_portraits import rotation_characters
 from combat_rotation import new_module
+from rotation_capture import close_window, exclude_rotation_overlay, register_window
 from rotation_overlay import RotationFrame, RotationOverlay, _draw_card, rotation_strip
 
 
@@ -85,10 +86,38 @@ class RotationOverlayTests(unittest.TestCase):
         self.assertLess(faded.getextrema()[1], active.getextrema()[1])
 
     def test_overlay_does_not_appear_when_capture_exclusion_fails(self):
-        surface = Mock(capture_excluded=False)
+        surface = Mock()
+        surface.set_capture_excluded.return_value = False
         with (patch("rotation_overlay.foreground_client", return_value=(0, 0, 1920, 1080)),
               patch("rotation_overlay.LayeredRainSurface", return_value=surface)):
             with self.assertRaisesRegex(OSError, "截图"):
                 RotationOverlay(Mock()).update(100, RotationFrame((("技能", 1, None),), 0))
         surface.close.assert_called_once()
         surface.present.assert_not_called()
+
+    def test_capture_restores_both_overlay_windows_even_when_grab_fails(self):
+        class Surface:
+            visible = True
+            capture_excluded = False
+
+            def set_capture_excluded(self, exclude):
+                self.capture_excluded = exclude
+                return True
+
+            def close(self):
+                self.visible = False
+
+        surfaces = (Surface(), Surface())
+        for surface in surfaces:
+            self.addCleanup(close_window, surface)
+            self.assertTrue(register_window(surface))
+            self.assertFalse(surface.capture_excluded)
+
+        with patch("rotation_capture.ctypes.windll.dwmapi.DwmFlush") as flush:
+            with self.assertRaisesRegex(OSError, "failed grab"):
+                with exclude_rotation_overlay():
+                    flush.assert_called_once()
+                    self.assertTrue(all(surface.capture_excluded for surface in surfaces))
+                    raise OSError("failed grab")
+
+        self.assertFalse(any(surface.capture_excluded for surface in surfaces))

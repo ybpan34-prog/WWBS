@@ -95,7 +95,7 @@ class LayeredRainSurface:
                 raise ctypes.WinError(ctypes.get_last_error())
             self.original_bitmap = self.gdi.SelectObject(self.memory_dc, self.bitmap)
             if exclude_capture:
-                self.capture_excluded = bool(self.user.SetWindowDisplayAffinity(self.hwnd, 0x11))
+                self.set_capture_excluded(True)
             if on_click is not None:
                 self._bind_click(on_click)
         except Exception:
@@ -127,6 +127,12 @@ class LayeredRainSurface:
         if self.visible and self.hwnd:
             self.user.ShowWindow(self.hwnd, 0)
             self.visible = False
+
+    def set_capture_excluded(self, exclude):
+        if self.hwnd and self.user.SetWindowDisplayAffinity(self.hwnd, 0x11 if exclude else 0):
+            self.capture_excluded = bool(exclude)
+            return True
+        return False
 
     def _bind_click(self, on_click):
         result = ctypes.c_ssize_t

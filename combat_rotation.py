@@ -19,7 +19,7 @@ ACTION_SPECS = {
     "switch_1": ("切换一号位", "立即切到一号位并开始该角色的排轴", 1, 1),
     "switch_2": ("切换二号位", "立即切到二号位并开始该角色的排轴", 1, 1),
     "switch_3": ("切换三号位", "立即切到三号位并开始该角色的排轴", 1, 1),
-    "attack_seconds": ("普攻 N 秒", "按顺序执行的普攻时长", 0.2, 30),
+    "attack_seconds": ("普攻 N 秒", "按顺序执行的普攻时长", 0.01, 30),
     "heavy_count": ("重击 N 次", "长按左键进行重击", 1, 20),
     "heavy_seconds": ("长按重击 N 秒", "持续按住左键 N 秒", 0.2, 30),
     "skill_hold": ("长按技能", "按住当前设置的技能键 0.2–1 秒，松开后继续排轴", 0.2, 1),
@@ -450,7 +450,7 @@ class RotationClock:
                 if now < self.next_attack:
                     return None
                 self.remaining -= 1
-                self.next_attack = now if kind == "echo_count" else now + self.attack_interval
+                self.next_attack = now if kind == "echo_count" else now + max(.15, self.attack_interval)
                 return {"kind": COUNTED_CASTS[kind], "module": item}
             if kind == "wait" and now < deadline:
                 return None
@@ -463,7 +463,7 @@ class RotationClock:
                 if now < self.next_attack:
                     return None
                 self.remaining -= 1
-                self.next_attack = now + self.attack_interval
+                self.next_attack = now + (max(.15, self.attack_interval) if kind == "heavy_count" else self.attack_interval)
                 return {"kind": "hold_left" if kind == "heavy_count" else "left_click", "module": item}
             self.active = None
         while self.cursor < len(column):
@@ -482,12 +482,12 @@ class RotationClock:
             if kind in COUNTED_CASTS:
                 self.active = (item, self.visit_deadline)
                 self.remaining = int(item["value"])-1
-                self.next_attack = now if kind == "echo_count" else now + self.attack_interval
+                self.next_attack = now if kind == "echo_count" else now + max(.15, self.attack_interval)
                 return {"kind": COUNTED_CASTS[kind], "module": item}
             if kind in {"attack_count", "jump_attack", "attack_seconds", "heavy_count", "wait"}:
                 self.active = (item, min(self.visit_deadline, now + float(item["value"])))
                 self.remaining = int(item["value"])
-                self.next_attack = now + self.attack_interval
+                self.next_attack = now + (max(.15, self.attack_interval) if kind == "heavy_count" else self.attack_interval)
                 if kind == "wait":
                     return {"kind": "wait", "module": item}
                 if kind == "jump_attack":

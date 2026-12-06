@@ -129,10 +129,7 @@ class Combat4CTests(unittest.TestCase):
 
         self.assertEqual(controller.left_click.call_count, 1)
         self.assertEqual(runner._sleep_interruptible.call_count, 1)
-        self.assertEqual(
-            app.TaskRunner.MAIN_ATTACK_CLICK_INTERVAL,
-            app.TaskRunner.HEAL_ATTACK_CLICK_INTERVAL,
-        )
+        self.assertEqual(app.TaskRunner.MAIN_ATTACK_CLICK_INTERVAL, 0)
         runner._sleep_interruptible.assert_called_with(app.TaskRunner.MAIN_ATTACK_CLICK_INTERVAL)
 
     def test_each_battle_starts_with_middle_click_target_lock(self):

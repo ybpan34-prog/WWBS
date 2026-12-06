@@ -9,6 +9,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageGrab, ImageStat
+from rotation_capture import exclude_rotation_overlay
 
 
 user32 = ctypes.windll.user32
@@ -517,7 +518,9 @@ class ClientWindowController:
             # a different window has its own settle delay in _focus_window.
             time.sleep(.03 if already_front and _attempt == 0 else .12)
             bbox = self._client_bbox()
-            image = ImageGrab.grab(bbox=bbox, all_screens=True).convert("RGB")
+            with exclude_rotation_overlay():
+                image = ImageGrab.grab(bbox=bbox, all_screens=True)
+            image = image.convert("RGB")
             if self._capture_has_content(image) or tolerate_blank:
                 return image, bbox
         raise BlankGameCapture("游戏窗口已置前，但连续获取到空白画面。请确认游戏未最小化后重试。")
@@ -539,7 +542,9 @@ class ClientWindowController:
         bbox: tuple[int, int, int, int],
     ) -> bool:
         try:
-            desktop = ImageGrab.grab(bbox=bbox, all_screens=True).convert("RGB")
+            with exclude_rotation_overlay():
+                desktop = ImageGrab.grab(bbox=bbox, all_screens=True)
+            desktop = desktop.convert("RGB")
             if desktop.size != image.size:
                 desktop = desktop.resize(image.size, Image.Resampling.BILINEAR)
             sample_size = (160, 90)

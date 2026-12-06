@@ -57,7 +57,10 @@ class Combat4CTask:
                 self._run_4c_battle(step, skill_key, ultimate_key, cycle_index)
                 if self.stop_event.is_set():
                     return
-                self._collect_4c_reward(cycle_index)
+                if self.skip_4c_absorb:
+                    self.log(f"    第{cycle_index}轮：已跳过声骸吸收。")
+                else:
+                    self._collect_4c_reward(cycle_index)
                 if self.stop_event.is_set():
                     return
                 if cycle_index >= cycle_count:
@@ -111,7 +114,7 @@ class Combat4CTask:
                     idle_worker.close()
                     attack_enabled.clear()
                     self.controller.release_keys(("W", "A", "S", "D", "SPACE", "1", "2", "3"))
-                    self.log(f"    识别到{result[1]}，立即停止战斗输入，进入吸收。")
+                    self.log(f"    识别到{result[1]}，立即停止战斗输入。")
             monitor = BattleMonitor(inspect, initial, self.stop_event, on_result=stop_on_prompt)
             while time.monotonic() < deadline:
                 if self.stop_event.is_set():
@@ -127,7 +130,7 @@ class Combat4CTask:
                         attack_enabled.clear()
                         self.controller.release_keys()
                         hint = reward_hint if isinstance(reward_hint, str) else "领取奖励"
-                        self.log(f"    第{cycle_index}轮：出现{hint}提示，战斗已结束，进入声骸吸收流程。")
+                        self.log(f"    第{cycle_index}轮：出现{hint}提示，战斗已结束。")
                         return
                     elif header_present:
                         boss_header_seen = True
@@ -152,7 +155,7 @@ class Combat4CTask:
                                 missing_header_checks,
                             )
                             if reward_hint:
-                                self.log(f"    第{cycle_index}轮：复核发现结束提示，进入声骸吸收流程。")
+                                self.log(f"    第{cycle_index}轮：复核发现结束提示，战斗已结束。")
                                 return
                             if header_present is None or time.monotonic() < self._combat_animation_until:
                                 missing_header_checks = 0
@@ -164,7 +167,7 @@ class Combat4CTask:
                         if missing_header_checks >= self.EMPTY_HEALTH_CONFIRMATIONS:
                             self.controller.release_keys()
                             self.log(
-                                f"    第{cycle_index}轮：已确认首领名字与整条血条彻底消失，进入吸收流程。"
+                                f"    第{cycle_index}轮：已确认首领名字与整条血条彻底消失。"
                             )
                             return
                         monitor.resume()
@@ -514,7 +517,7 @@ class Combat4CTask:
         return not self.stop_event.is_set()
 
     def _perform_4c_main_attack(self) -> None:
-        """Keep a steady main-character attack rhythm matching the healer clicks."""
+        """Send one main-character normal attack."""
         self.controller.left_click()
         self._sleep_interruptible(self.MAIN_ATTACK_CLICK_INTERVAL)
 
@@ -733,7 +736,7 @@ class Combat4CTask:
         return best, best_name
 
     def _restart_4c_challenge(self, next_cycle: int) -> None:
-        self.log(f"    吸收完成，按 Esc 并准备第 {next_cycle} 轮。")
+        self.log(f"    按 Esc 并准备第 {next_cycle} 轮。")
         self.controller.press_key("ESC", 70)
         self._sleep_interruptible(0.85)
         probe = Step(

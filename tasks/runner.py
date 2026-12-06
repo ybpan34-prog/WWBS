@@ -29,7 +29,7 @@ WEEKLY_STABLE_INTERVAL = 0.15
 
 
 class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
-    ATTACK_CLICK_INTERVAL = 0.150
+    ATTACK_CLICK_INTERVAL = 0.0
     MAIN_ATTACK_CLICK_INTERVAL = ATTACK_CLICK_INTERVAL
     HEAVY_ATTACK_EVERY = 15
     HEAVY_ATTACK_HOLD_MS = 800
@@ -42,7 +42,7 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
     ULTIMATE_RING_MIN_BRIGHTNESS = 0.58
     HEAL_ROTATION_INTERVAL = 9.0
     HEAL_SWITCH_SETTLE_DELAY = 2.0
-    HEAL_ATTACK_CLICK_INTERVAL = ATTACK_CLICK_INTERVAL
+    HEAL_ATTACK_CLICK_INTERVAL = 0.150
     HEAL_RETURN_DELAY = 1.0
     HEAL_ATTACK_TO_Q_DELAY = 0.30
     HEAL_Q_TO_RETURN_DELAY = 0.80
@@ -80,6 +80,7 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
         daily_orb_confidence=.45,
         weekly_test_mode: bool = False,
         rotation_feedback=None,
+        skip_4c_absorb: bool = False,
     ):
         self.controller = controller
         self.log = log
@@ -94,6 +95,7 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
         self.daily_zone_name = daily_zone_name
         self.daily_heal_enabled = bool(daily_heal_enabled)
         self.boss_challenge = boss_challenge
+        self.skip_4c_absorb = skip_4c_absorb
         self.notice = notice or (lambda _message: None)
         self.warning = warning or (lambda _message: None)
         self.rotation_modules = rotation_modules if rotation_modules is not None else active_modules(default_store())
@@ -148,7 +150,7 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
             except (RuntimeError, OSError):
                 if self.stop_event.is_set():
                     return
-                if self.dry_run or attempt:
+                if self.dry_run or attempt or any(step.action == "wuwu_post" for step in task.steps):
                     raise
                 message = f"「{task.name}」正在从当前画面重试。"
                 self.log(message)
@@ -252,6 +254,9 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
         elif step.action == "second_solaris":
             from tasks.second_solaris import run_second_solaris
             run_second_solaris(self)
+        elif step.action == "wuwu_post":
+            from tasks.wuwu_post import run_wuwu_post
+            run_wuwu_post(self)
         elif step.action == "swipe":
             if self.dry_run:
                 self.log("    干运行：跳过滑动。")

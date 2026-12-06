@@ -16,6 +16,7 @@ from character_portraits import portrait, rotation_characters
 from combat_rotation import ACTION_SPECS, SLOT_NAMES, SWITCH_ACTIONS
 from rain_effect import premultiplied_bgra
 from rain_overlay import LayeredRainSurface
+from rotation_capture import close_window, present_window, register_window
 from windows_client import POINT, RECT, user32
 
 
@@ -239,7 +240,7 @@ class RotationOverlay:
         if enabled:
             if self.surface is None or self.surface.rectangle[2:] != sizes:
                 if self.surface is not None:
-                    self.surface.close()
+                    close_window(self.surface)
                 self.surface = self._window(position, sizes)
                 self.frame = None
             start = self._follow(strip, now, snap=not self.surface.visible)
@@ -248,19 +249,19 @@ class RotationOverlay:
             if self.frame != frame:
                 self.pixels = _draw_strip(card_size, gap, sizes, strip, start, self.idle_badge, badge_active)
             if self.frame != frame or self.position != position or not self.surface.visible:
-                self.surface.present(self.pixels, opacity=255, position=position)
+                present_window(self.surface, self.pixels, position)
                 self.frame, self.position = frame, position
         elif self.surface is not None:
             self.surface.hide()
 
         if self.button is None or self.button.rectangle[2:] != (side, side):
             if self.button is not None:
-                self.button.close()
+                close_window(self.button)
             self.button = self._window(button_position, (side, side), self.on_toggle)
             self.button_state = None
         button_state = (button_position, enabled)
         if self.button_state != button_state or not self.button.visible:
-            self.button.present(_draw_toggle(side, enabled), opacity=255, position=button_position)
+            present_window(self.button, _draw_toggle(side, enabled), button_position)
             self.button_state = button_state
 
     @staticmethod
@@ -268,18 +269,18 @@ class RotationOverlay:
         if sys.getwindowsversion().build < 19041:
             raise OSError("系统不支持将悬浮窗从游戏截图中排除")
         title = "WWBS 战斗提示开关" if on_click else "WWBS 战斗排轴提示"
-        window = LayeredRainSurface((*position, *sizes), title=title, on_click=on_click)
-        if not window.capture_excluded:
-            window.close()
+        window = LayeredRainSurface((*position, *sizes), exclude_capture=False, title=title, on_click=on_click)
+        if not register_window(window):
+            close_window(window)
             raise OSError("无法从游戏截图中排除悬浮窗")
         return window
 
     def close(self):
         if self.surface is not None:
-            self.surface.close()
+            close_window(self.surface)
             self.surface = None
         if self.button is not None:
-            self.button.close()
+            close_window(self.button)
             self.button = None
         self.frame = self.pixels = self.position = None
         self.button_state = None
