@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from threading import Event, Lock
 from unittest.mock import Mock, patch
 
 from PIL import Image
@@ -39,6 +40,39 @@ class AbsorbFlowTests(unittest.TestCase):
             runner._boss_name_ratio = Mock(return_value=.03)
             runner._boss_bar_track_score = Mock(return_value=.3)
             self.assertEqual(runner._inspect_4c_battle_state(screen, 1, 0), (True, "吸收"))
+            self.assertTrue(runner._4c_switch_end_present(screen))
+
+            runner.skip_4c_absorb = True
+            self.assertEqual(runner._inspect_4c_battle_state(screen, 2, 0), (True, False))
+            self.assertFalse(runner._4c_switch_end_present(screen))
+            runner._inspect_4c_boss_header = Mock(return_value=False)
+            self.assertEqual(runner._inspect_4c_battle_state(screen, 2, 1), (False, False))
+
+    def test_skip_absorb_preserves_reward_notice_as_battle_end_signal(self):
+        runner = app.TaskRunner(Mock(), Mock(), skip_4c_absorb=True)
+        runner._inspect_4c_boss_header = Mock(return_value=True)
+        runner._4c_reward_hint_present = Mock(return_value=True)
+        runner._find_4c_absorb_prompt = Mock()
+        screen = Path("not-needed.png")
+        self.assertEqual(runner._inspect_4c_battle_state(screen, 1, 0), (True, "领取奖励"))
+        self.assertTrue(runner._4c_switch_end_present(screen))
+        runner._find_4c_absorb_prompt.assert_not_called()
+
+    def test_skip_absorb_suppresses_execute_only_in_4c(self):
+        for skip_absorb, mode, presses_f in (
+                (True, "combat_4c", False), (False, "combat_4c", True), (True, "daily", True)):
+            with self.subTest(skip_absorb=skip_absorb, mode=mode):
+                runner = app.TaskRunner(Mock(), Mock(), skip_4c_absorb=skip_absorb)
+                runner._select_rotation_slot = Mock(return_value=True)
+                rotation = Mock(visit_deadline=float("inf"))
+                action = {"kind": "execute", "module": {"id": "execute", "slot": 1}}
+                self.assertTrue(runner._run_rotation_action(
+                    action, rotation, "E", "R", Event(), Lock(), mode=mode))
+                if presses_f:
+                    runner.controller.press_key.assert_called_once_with("F", 65)
+                else:
+                    runner.controller.press_key.assert_not_called()
+                    rotation.finish_module_action.assert_not_called()
 
     def test_skip_absorb_keeps_instance_restart_and_overworld_respawn(self):
         for scene in ("", "overworld"):

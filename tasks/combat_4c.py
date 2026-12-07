@@ -208,14 +208,15 @@ class Combat4CTask:
         )
         if self._4c_reward_hint_present(screenshot):
             return header_present, "领取奖励"
-        try:
-            with Image.open(screenshot) as captured:
-                scale = captured.width / 1920.0
-            prompt, _name = self._find_4c_absorb_prompt(screenshot, scale, fast=True)
-        except (OSError, ValueError):
-            prompt = None
-        if prompt is not None:
-            return header_present, "吸收"
+        if not self.skip_4c_absorb:
+            try:
+                with Image.open(screenshot) as captured:
+                    scale = captured.width / 1920.0
+                prompt, _name = self._find_4c_absorb_prompt(screenshot, scale, fast=True)
+            except (OSError, ValueError):
+                prompt = None
+            if prompt is not None:
+                return header_present, "吸收"
         if not header_present:
             native_check = callable(getattr(type(self.controller), 'active_character_slot', None))
             if (inspected_at < self._combat_animation_until
@@ -297,6 +298,8 @@ class Combat4CTask:
     def _4c_switch_end_present(self, screenshot: Path) -> bool:
         if self._4c_reward_hint_present(screenshot):
             return True
+        if self.skip_4c_absorb:
+            return False
         with Image.open(screenshot) as image:
             scale = image.width / 1920
         return self._find_4c_absorb_prompt(screenshot, scale, fast=True)[0] is not None
@@ -403,6 +406,8 @@ class Combat4CTask:
                 self._show_rotation_module(mode, None, between_actions=True)
             return not self.stop_event.is_set()
         kind, item = action["kind"], action["module"]
+        if kind == "execute" and mode == "combat_4c" and self.skip_4c_absorb:
+            return True
         idle_worker = getattr(self, "_rotation_idle_worker", None)
         if kind == "idle_attack":
             if idle_worker is not None and self._rotation_slot == item.get("slot", 1):
