@@ -473,6 +473,15 @@ class SecondSolarisTests(unittest.TestCase):
         self.assertEqual(action.label, '前往灰显标签的道别地点')
         self.assertEqual(action.point, (1706, 718))
 
+    def test_early_academy_journey_closes_and_commission_avoids_goal_panel(self):
+        screen = frame(('该历程已一', 135, 685), ('开学第一课！', 120, 641),
+                       ('来到学院的是', 540, 576))
+        self.assertEqual(academy_page(screen), '学院历程')
+        self.assertEqual(playable_action(screen, '学院历程').label, '关闭学院历程')
+        screen = frame(('周六', 135, 112), ('特别委托', 1510, 301), ('理科教室', 770, 607))
+        self.assertNotEqual(playable_action(screen, '学院地图', aim_commissions=True).label,
+                            '前往特别委托地点')
+
     def test_black_narration_requires_continue_symbol(self):
         image = Image.new('RGB', (1920, 1080))
         words = (('靠意志力很难让大家坚持下去', 728, 500),)

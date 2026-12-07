@@ -602,8 +602,9 @@ def academy_page(frame):
     if frame.find('课题清单', region=(.04, .025, .20, .11)) and frame.find(
             '实践积分', region=(.45, .82, .79, .93)):
         return '课题清单'
-    if frame.find('该历程已结束', '截止日期', region=(.02, .57, .79, .69)) and frame.find(
-            '考试', '总决赛', '人生难得是欢聚', '唯有别离多', region=(.02, .56, .79, .63)):
+    if (frame.find('该历程已', '截止日期', region=(.02, .57, .79, .72))
+            and frame.find('来到学院的是', '开学第一课', '考试', '总决赛', '人生难得是欢聚', '唯有别离多',
+                           region=(.02, .51, .79, .67))):
         return '学院历程'
     if festival_map(frame) and frame.find('个人背包', '背包', '角色档案', region=(.37, .035, .66, .13)):
         return '学院地图'
@@ -1516,9 +1517,9 @@ def playable_action(frame, page, festival=None, *, skip_commission=False, ceremo
             else ('理科教室', '文科教室', '操场'))
         if frame.weekend():
             if aim_commissions and not skip_commission:
-                venue = frame.find('特别委托', region=(.20, .26, .88, .91))
-                if venue:
-                    return Action('前往特别委托地点', venue.center)
+                for region in ((.20, .26, .715, .91), (.715, .36, .93, .91)):
+                    if venue := frame.find('特别委托', region=region):
+                        return Action('前往特别委托地点', venue.center)
             if companion:
                 labels = (COMPANION_ROUTES[companion][1],) + labels
             elif frame.find('学生理事会', region=(.72, .16, .97, .33)):
