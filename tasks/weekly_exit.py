@@ -14,7 +14,7 @@ def weekly_exit_match(path):
     with Image.open(path) as image:
         width, height = image.size
     matcher = TemplateMatcher(Path(__file__).resolve().parents[1]/'templates/weekly150')
-    match = matcher.find_fast(path, 'menu96.png', .95, scale=width/1920,
+    match = matcher.find_fast(path, 'menu96.png', .90, scale=width/1920,
                              region=(round(width*.925), 0, round(width*.985), round(height*.14)))
     with Image.open(path) as image:
         pixels = np.asarray(image.convert('RGB').crop((match.x, match.y,

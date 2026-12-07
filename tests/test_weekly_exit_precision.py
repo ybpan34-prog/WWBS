@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from PIL import Image
+from PIL import Image, ImageFilter
 
 import windows_client as client
 from tasks.weekly_exit import weekly_exit_match
@@ -22,6 +22,23 @@ class WeeklyExitTests(unittest.TestCase):
                 result = weekly_exit_match(path)
                 self.assertGreater(result.score, .95)
                 self.assertAlmostEqual(result.center[0]/width, 1807/1920, delta=.003)
+
+    def test_exit_accepts_match_between_new_and_old_thresholds(self):
+        with Image.open(FIXTURE) as source, tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'screen.png'
+            box = (1776, 25, 1838, 96)
+            screen = source.copy()
+            screen.paste(source.crop(box).filter(ImageFilter.GaussianBlur(2)), box)
+            screen.save(path)
+            match = weekly_exit_match(path)
+            self.assertGreaterEqual(match.score, .90)
+            self.assertLess(match.score, .95)
+            self.assertEqual(match.center, (1807, 60))
+
+            screen.paste(source.crop(box).filter(ImageFilter.GaussianBlur(3)), box)
+            screen.save(path)
+            with self.assertRaisesRegex(RuntimeError, '阈值 0.900'):
+                weekly_exit_match(path)
 
     def test_identical_exit_shape_in_currency_bar_is_not_a_candidate(self):
         with Image.open(FIXTURE) as image, tempfile.TemporaryDirectory() as folder:
