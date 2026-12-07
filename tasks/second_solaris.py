@@ -2,6 +2,7 @@
 
 from collections import deque
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -721,7 +722,7 @@ def academy_page(frame):
         if frame.letter_finish_visible() or .15 < (check.min(axis=-1) > 182).mean() < .75:
             return '学院书信'
     if frame.find('倍速播放', region=(.86, .88, .99, .96)) and frame.find(
-            '正在', '暑期休憩中', region=(.35, .87, .70, .96)):
+            '正在', '居家休息中', '暑期休憩中', region=(.35, .87, .70, .96)):
         return '行动结算'
     star = frame.patch(.50, .973, .023, .042)
     if (frame.patch(.48, .29, .45, .16).mean() < 25
@@ -1183,6 +1184,21 @@ def schedule_action(frame, pending, organizations=(), *, companion=None):
               ('课堂助教', '进阶理科课程', '理科课程', '理組課程', '协助训练', '文科课程', '文組課程'))
     if fatigue < 52 and not day_open and organizations:
         labels = tuple(label for organization in organizations for label in ORGANIZATION_ACTIVITIES[organization]) + labels
+    task_open = not pending or any('委托' in task for task in pending)
+    if fatigue < 52 and task_open:
+        if frame.find('待执行次数', '待執行次數', region=(.40, .30, .64, .68)):
+            existing = tuple(normalized(row.text) for row in frame.rows((.095, .25, .244, .77)))
+            for row in frame.rows((.675, .212, .85, .83)):
+                title = normalized(row.text)
+                if len(title) < 4 or any(SequenceMatcher(None, title, entry).ratio() >= .78
+                                         for entry in existing):
+                    continue
+                if point := _plus_button(frame, row):
+                    return Action(f'安排{row.text}', point)
+        elif has_commissions and any('特别委托' in task for task in pending):
+            commission = frame.patch(.653, .135, .027, .004)
+            if commission.mean() < 185:
+                return Action('打开特别委托日程', frame.point(.653, .153))
     course_tab = .653 + (.060 if has_commissions else 0)
     if fatigue < 52 and not day_open and companion and not organizations:
         preferred = COMPANION_COURSES[companion]
@@ -1190,15 +1206,6 @@ def schedule_action(frame, pending, organizations=(), *, companion=None):
                 and not any(frame.find(label, region=(.66, .212, .87, .83)) for label in preferred)):
             return Action('切换到培养相伴结局的课程', frame.point(course_tab, .153))
         labels = preferred + labels
-    task_open = not pending or any('委托' in task for task in pending)
-    if fatigue < 52 and day_open and task_open:
-        if frame.find('待执行次数', '待執行次數', region=(.40, .40, .61, .59)):
-            labels = tuple(row.text for row in frame.rows((.675, .245, .85, .62))
-                           if len(normalized(row.text)) >= 5) + labels
-        elif has_commissions and any('特别委托' in task for task in pending):
-            commission = frame.patch(.653, .135, .027, .004)
-            if commission.mean() < 185:
-                return Action('打开特别委托日程', frame.point(.653, .153))
     for label in labels:
         row = frame.find(label, region=(.66, .212, .87, .83))
         if row and (point := _plus_button(frame, row)):

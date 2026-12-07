@@ -482,6 +482,37 @@ class SecondSolarisTests(unittest.TestCase):
         self.assertNotEqual(playable_action(screen, '学院地图', aim_commissions=True).label,
                             '前往特别委托地点')
 
+    def test_schedule_checks_accepted_commission_when_only_evening_looks_empty(self):
+        image = Image.new('RGB', (1920, 1080), '#537999')
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((1680, 310, 1780, 366), fill='#254b68')
+        draw.line((1715, 338, 1745, 338), fill='#faf8ea', width=8)
+        draw.line((1730, 323, 1730, 353), fill='#faf8ea', width=8)
+        screen = frame(('疲劳度预览', 1080, 55), ('30%', 1340, 55),
+                       ('待执行次数', 878, 485), ('协助准备教学资料', 1320, 314),
+                       ('暂无安排', 484, 381), ('执行日程', 1720, 1012), image=image)
+        result = schedule_action(screen, ('完成2个特别委托',), companion='卡提希娅')
+        self.assertEqual(result.label, '安排协助准备教学资料')
+        self.assertLessEqual(abs(result.point[0]-1730), 2)
+
+    def test_schedule_changes_tab_when_the_commission_is_already_planned(self):
+        image = Image.new('RGB', (1920, 1080), '#537999')
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((1680, 310, 1780, 366), fill='#254b68')
+        draw.line((1715, 338, 1745, 338), fill='#faf8ea', width=8)
+        draw.line((1730, 323, 1730, 353), fill='#faf8ea', width=8)
+        screen = frame(('疲劳度预览', 1080, 55), ('30%', 1340, 55),
+                       ('待执行次数', 878, 485), ('所言所得，行棋定式', 1320, 314),
+                       ('所言所得，行棋走式', 231, 315), ('暂无安排', 484, 381),
+                       ('执行日程', 1720, 1012), image=image)
+        result = schedule_action(screen, ('完成2个特别委托',), companion='卡提希娅')
+        self.assertEqual(result.label, '切换到培养相伴结局的课程')
+
+    def test_rest_settlement_still_exposes_the_speed_up_control(self):
+        screen = frame(('居家休息中', 870, 968), ('倍速播放', 1700, 982))
+        self.assertEqual(academy_page(screen), '行动结算')
+        self.assertEqual(playable_action(screen, '行动结算').label, '开启倍速播放')
+
     def test_black_narration_requires_continue_symbol(self):
         image = Image.new('RGB', (1920, 1080))
         words = (('靠意志力很难让大家坚持下去', 728, 500),)
