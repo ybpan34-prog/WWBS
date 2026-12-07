@@ -419,6 +419,10 @@ class SecondSolarisTests(unittest.TestCase):
         self.assertEqual(review.companion_goal(), '长离')
         screen = frame(('加入社团联合', 1450, 540), ('加入学生理事会', 1450, 600))
         self.assertEqual(screen.story_choice(review.companion_goal()).label, '加入学生理事会')
+        screen = frame(('健康的身体与美学的造诣', 1450, 410),
+                       ('学业的追求与逻辑的锻炼', 1450, 510), ('显赫的名望与雄厚的财力', 1450, 610))
+        self.assertEqual(screen.story_choice('长离').label, '学业的追求与逻辑的锻炼')
+        self.assertEqual(screen.story_choice('卡提希娅').label, '健康的身体与美学的造诣')
 
     def test_reward_list_drags_thumb_when_click_does_not_move_the_list(self):
         image = Image.new('RGB', (1920, 1080))
