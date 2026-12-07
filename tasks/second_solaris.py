@@ -824,7 +824,6 @@ class RewardReview:
         has_badge = frame.red_badge((.949, .025, .977, .076))
         if (inspect_permanent and not self.handbook_first_check
                 and '常驻奖励' not in self.checked and '常驻奖励' not in self.complete):
-            self.handbook_first_check = True
             self.handbook_badge_seen = has_badge
             return Action('打开学院手册核对常驻奖励', frame.point(.954, .068))
         if not has_badge:
@@ -1095,6 +1094,8 @@ class EndingCheckpoint:
 
 
 def _overview_action(frame, page, rewards):
+    if page == '学院手册':
+        rewards.handbook_first_check = True
     rewards.read_counters(frame, page)
     if frame.find('限时奖励已结束', '限时奖励已过期', region=(0, .15, .99, .94)):
         rewards.expired.add('限时奖励')

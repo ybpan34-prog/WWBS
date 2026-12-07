@@ -395,11 +395,14 @@ class SecondSolarisTests(unittest.TestCase):
         review.checked.add('常驻奖励')
         self.assertEqual(_overview_action(screen, '学院首页', review).label, '继续旅程')
 
-    def test_resuming_in_dorm_opens_the_handbook_once_even_without_a_badge(self):
+    def test_resuming_in_dorm_rechecks_handbook_entry_until_it_is_observed(self):
         review = RewardReview()
         screen = frame()
         self.assertEqual(review.handbook_action(screen, inspect_permanent=True).label,
                          '打开学院手册核对常驻奖励')
+        self.assertEqual(review.handbook_action(screen, inspect_permanent=True).label,
+                         '打开学院手册核对常驻奖励')
+        self.assertEqual(_overview_action(screen, '学院手册', review).label, '返回学院日程')
         self.assertIsNone(review.handbook_action(screen, inspect_permanent=True))
 
     def test_limited_rewards_completed_or_expired_do_not_finish_permanent_rewards(self):
