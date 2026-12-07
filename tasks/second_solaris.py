@@ -623,8 +623,9 @@ def academy_page(frame):
     if frame.find('有顾客来啦', region=(.40, .12, .61, .22)) and frame.find(
             '顾客', '推荐', region=(.26, .22, .73, .31)):
         return '学院兼职点单'
-    if frame.exact('获得', region=(.42, .20, .58, .31)) and frame.find(
-            '点击空白处继续', region=(.36, .84, .64, .94)):
+    if frame.exact('获得', region=(.42, .20, .58, .31)) and (
+            frame.find('点击空白处继续', region=(.36, .84, .64, .95))
+            or frame.patch(.50, .18, .20, .04).max(axis=-1).mean() < 75):
         return '奖励结算'
     for category in REWARD_TYPES:
         if frame.find(category, region=(.025, .025, .22, .115)):
@@ -1376,7 +1377,7 @@ def playable_action(frame, page, festival=None, *, skip_commission=False, ceremo
             return Action(answer.text, answer.center, key='F' if selected else '')
         return Action('确认当前点单选项', frame.point(.72, .58), key='F')
     if page == '奖励结算':
-        return control(frame.find('点击空白处继续', region=(.36, .84, .64, .94)))
+        return Action('点击空白处继续', frame.point(.28, .91))
     if page in ('跳过剧情确认', '学院出行确认', '校庆探索结束确认', '学生组织确认'):
         confirm = frame.exact('确认', region=(.63, .77, .80, .89))
         if confirm:

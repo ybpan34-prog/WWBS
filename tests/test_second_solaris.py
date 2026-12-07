@@ -652,6 +652,10 @@ class SecondSolarisTests(unittest.TestCase):
         screen = frame(('获得', 936, 264), ('点击空白处继续', 876, 941))
         self.assertEqual(academy_page(screen), '奖励结算')
         self.assertEqual(playable_action(screen, '奖励结算').label, '点击空白处继续')
+        image = Image.new('RGB', (1920, 1080), '#141b24')
+        fading = frame(('获得', 936, 264), image=image)
+        self.assertEqual(academy_page(fading), '奖励结算')
+        self.assertEqual(playable_action(fading, '奖励结算').point, (538, 983))
 
     def test_weekly_plan_with_missing_fatigue_title_is_still_recognized(self):
         screen = frame(('日间', 238, 239), ('傍晚', 474, 233), ('保存日程', 1688, 965))
