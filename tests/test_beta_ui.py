@@ -12,6 +12,56 @@ from chat_history import ChatHistory
 
 
 class BetaUiTests(unittest.TestCase):
+    def test_each_theme_switches_live_and_preserves_settings(self):
+        root = tk.Tk()
+        root.withdraw()
+        original_colors = app.COLORS.copy()
+        try:
+            with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+                prefs = Path(tmp) / "ui-settings.json"
+                prefs.write_text('{"skip_4c_absorb": true}', encoding="utf-8")
+                stack.enter_context(patch.object(app, "UI_CONFIG", prefs))
+                stack.enter_context(patch.object(app.App, "_load_theme_preference", return_value="simple"))
+                stack.enter_context(patch.object(root, "after", return_value="test-job"))
+                stack.enter_context(patch.object(root, "after_idle", return_value="test-idle"))
+                for method in ("_load_config", "_drain_logs", "_start_stop_hotkey"):
+                    stack.enter_context(patch.object(app.App, method))
+                stack.enter_context(patch.object(app, "ChatHistory",
+                                               return_value=ChatHistory(Path(tmp) / "history.json")))
+                instance = app.App(root)
+                instance._select_top_tab(1)
+                field = instance._rotation_time_fields[3]
+                field.set("18.75")
+                for theme in ("simple", *app.THEME_DEFINITIONS):
+                    with self.subTest(theme=theme):
+                        default_mode, default_palette = app.theme_palette(theme, "")
+                        other_mode = "dark" if default_mode == "light" else "light"
+                        _, other_palette = app.theme_palette(theme, other_mode)
+                        self.assertEqual(default_palette.keys(), other_palette.keys())
+                        self.assertNotEqual(default_palette["app_bg"], other_palette["app_bg"])
+                        # The theme picker applies the palette on the next app launch.
+                        previous = app.COLORS.copy()
+                        app.COLORS.update(default_palette)
+                        instance.theme_id = theme
+                        instance.appearance_mode = default_mode
+                        instance._recolor_widgets(root, previous)
+                        instance._appearance_button.invoke()
+                        self.assertEqual(instance.appearance_mode, other_mode)
+                        self.assertEqual(root.cget("bg"), other_palette["app_bg"])
+                        self.assertEqual(instance.rotation_tab.cget("bg"), other_palette["panel"])
+                        self.assertEqual(instance._appearance_button.colors["text"], other_palette["text"])
+                        self.assertEqual(instance._appearance_button.cget("text"),
+                                         "切换浅色" if other_mode == "dark" else "切换深色")
+                        saved = instance._read_ui_preferences()
+                        self.assertEqual(saved["appearance_mode"], other_mode)
+                        self.assertTrue(saved["skip_4c_absorb"])
+                        self.assertEqual((field.get(), instance._selected_top_tab), ("18.75", 1))
+                        instance._appearance_button.invoke()
+                        self.assertEqual(root.cget("bg"), default_palette["app_bg"])
+        finally:
+            root.destroy()
+            app.COLORS.update(original_colors)
+
     def test_drag_card_follows_pointer_and_restores_zone_picker(self):
         root = tk.Tk()
         try:

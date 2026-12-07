@@ -46,7 +46,7 @@ from rain_effect import RAIN_MODES, RAIN_LEVELS, RAIN_STRENGTHS, load_rain_setti
 from rain_overlay import DesktopRain
 from rain_music import RainMusic
 from boss_rain import BossRainWatcher
-from ui_controls import RoundedButton, ThinScrollbar, CenteredToplevel as Toplevel, ParentDialogs, show_ready_main_window
+from ui_controls import on_accent, RoundedButton, ThinScrollbar, CenteredToplevel as Toplevel, ParentDialogs, show_ready_main_window
 from tasks import (
     DAILY_ZONE_NAMES,
     DAILY_ZONE_TEMPLATES,
@@ -846,6 +846,60 @@ THEME_DEFINITIONS = {
         "focus_y": 0.37,
     },
 }
+# Keep the original appearance until the user chooses a mode.
+APPEARANCE_PALETTES = {
+    "simple": ("light", SIMPLE_COLORS,
+        {
+            "app_bg": "#111419", "panel": "#1a1e25", "panel_alt": "#222832",
+            "line": "#4b5869", "line_soft": "#343f4e", "text": "#f0f3f7",
+            "muted": "#b4becd", "primary": "#73b6ff", "primary_hover": "#90c6ff",
+            "danger": "#ff9691", "preview": "#090c10",
+        }),
+    "daniya": ("light", DANIYA_COLORS,
+        {
+            "app_bg": "#21151f", "panel": "#2c1c29", "panel_alt": "#392537",
+            "line": "#6d4960", "line_soft": "#53364a", "text": "#fff1f8",
+            "muted": "#dbb8cd", "primary": "#f29ac8", "primary_hover": "#ffb3d9",
+            "danger": "#ff9cae", "preview": "#170f17",
+        }),
+    "aemeath": ("light", AEMEATH_COLORS,
+        {
+            "app_bg": "#221324", "panel": "#2d1930", "panel_alt": "#39213d",
+            "line": "#72517d", "line_soft": "#573859", "text": "#fff0fa",
+            "muted": "#d9b9db", "primary": "#ee9cdb", "primary_hover": "#ffb4eb",
+            "danger": "#ff9fae", "preview": "#140e1c",
+        }),
+    "jingran": ("dark", JINGRAN_COLORS,
+        {
+            "app_bg": "#eaf5f3", "panel": "#f9fdfc", "panel_alt": "#dceeed",
+            "line": "#86adb0", "line_soft": "#bed8d8", "text": "#172d35",
+            "muted": "#45626b", "primary": "#176577", "primary_hover": "#227789",
+            "danger": "#9e452d", "preview": "#0a171e",
+        }),
+    "cartethyia": ("light", CARTETHYIA_COLORS,
+        {
+            "app_bg": "#0c1528", "panel": "#131f36", "panel_alt": "#1a2a48",
+            "line": "#47668e", "line_soft": "#344b71", "text": "#edf5ff",
+            "muted": "#b0c6e6", "primary": "#88b6ff", "primary_hover": "#a3c8ff",
+            "danger": "#f5a2b7", "preview": "#070e1c",
+        }),
+    "xiuan": ("dark", XIUAN_COLORS,
+        {
+            "app_bg": "#edf6ff", "panel": "#fafcff", "panel_alt": "#e1eefb",
+            "line": "#8ca9cb", "line_soft": "#c2d6ea", "text": "#172e4d",
+            "muted": "#486487", "primary": "#2265a4", "primary_hover": "#2c73b7",
+            "danger": "#a73b55", "preview": "#0b172a",
+        }),
+}
+
+
+def theme_palette(theme_id: str, preferred_mode: str | None) -> tuple[str, dict[str, str]]:
+    default_mode, default_colors, alternate_colors = APPEARANCE_PALETTES.get(
+        theme_id, APPEARANCE_PALETTES["simple"])
+    mode = preferred_mode if preferred_mode in ("light", "dark") else default_mode
+    return mode, default_colors if mode == default_mode else alternate_colors
+
+
 PET_DEFINITIONS = {
     "daniya": {
         "name": "达妮娅",
@@ -1015,8 +1069,9 @@ class App:
         self.pet_name = str(self.pet_definition["name"])
         self._shouanren = (xiuan_persona.Persona(USER_SETTINGS_DIR / xiuan_persona.STATE_FILE)
                           if self.pet_id == "xiuan" else None)
-        COLORS.clear()
-        COLORS.update(THEME_DEFINITIONS.get(self.theme_id, {}).get("colors", SIMPLE_COLORS))
+        self.appearance_mode, palette = theme_palette(
+            self.theme_id, self._read_ui_preferences().get("appearance_mode"))
+        COLORS.update(palette)
         self.root.title(f"wwbs {APP_VERSION}（构建 {APP_BUILD}）")
         self._app_icon_photo = None
         if APP_ICON.exists():
@@ -2218,6 +2273,9 @@ class App:
         self.header = Frame(self.root, padx=24, pady=12, bg=COLORS["app_bg"])
         self.header.pack(side=TOP, fill=X)
         Label(self.header, text="wwbs", font=(FONT_FAMILY, 22, "bold"), fg=COLORS["text"], bg=COLORS["app_bg"]).pack(side=LEFT)
+        self._appearance_button = self._ui_button(
+            self.header, text=self._appearance_button_text(), command=self._toggle_appearance, width=10)
+        self._appearance_button.pack(side=RIGHT)
         self._rounded_button(self.header, "检查更新", self._check_for_updates, width=92).pack(side=RIGHT, padx=(0, 8))
         self._rounded_button(self.header, "关于", self._show_about, width=66).pack(side=RIGHT, padx=(0, 8))
         self._rounded_button(self.header, "更新公告", self._show_update_history, width=92).pack(side=RIGHT, padx=(0, 14))
@@ -2422,7 +2480,7 @@ class App:
             self._paint_rounded_card(backdrop, 0, 0, event.width, event.height, 14,
                                      COLORS["line_soft"])
             self._paint_rounded_card(backdrop, 1, 1, event.width - 1, event.height - 1,
-                                     13, color)
+                                     13, content.cget("bg"))
 
         shell.bind("<Configure>", redraw)
         return shell, content
@@ -2469,7 +2527,7 @@ class App:
             w, h = max(20, shell.winfo_width()), max(height, shell.winfo_height())
             self._paint_rounded_card(shell, 0, 0, w, h, 8,
                                      COLORS['primary'] if self.root.focus_get() is entry else COLORS['line'])
-            self._paint_rounded_card(shell, 1, 1, w-1, h-1, 7, fill)
+            self._paint_rounded_card(shell, 1, 1, w-1, h-1, 7, entry.cget('bg'))
 
         shell.bind('<Configure>', draw)
         entry.bind('<FocusIn>', draw, add='+')
@@ -2818,9 +2876,10 @@ class App:
                                      COLORS["primary"] if primary else COLORS["line"])
             self._paint_rounded_card(button, 1, 1, actual_width - 1, actual_height - 1, 8, fill)
             button.create_text(actual_width // 2, actual_height // 2, text=label,
-                               fill="#ffffff" if primary else COLORS["text"],
+                               fill=on_accent(fill) if primary else COLORS["text"],
                                font=(FONT_FAMILY, 10, "bold" if primary else "normal"))
 
+        button._redraw_on_appearance = draw
         button.bind("<Configure>", lambda _event: draw())
         button.bind("<Enter>", lambda _event: draw("hover"))
         button.bind("<Leave>", lambda _event: draw())
@@ -3178,21 +3237,104 @@ class App:
             crop_box = (left, 0, left + crop_width, source_height)
 
         banner = source.crop(crop_box).resize((width, height), Image.Resampling.LANCZOS).convert("RGBA")
-        overlay = Image.new("RGBA", banner.size, tuple(definition["banner_overlay"]))
+        shade = definition["banner_overlay"]
+        title_color, subtitle_color = definition["banner_text"], definition["banner_muted"]
+        alternate = self.appearance_mode != APPEARANCE_PALETTES[self.theme_id][0]
+        if alternate:
+            if self.appearance_mode == "dark":
+                shade = (12, 8, 20, 136)
+                title_color, subtitle_color = "#fff8ff", "#f0ddec"
+            else:
+                shade = (235, 247, 255, 207)
+                title_color, subtitle_color = COLORS["text"], COLORS["muted"]
+        overlay = Image.new("RGBA", banner.size, tuple(shade))
+        if alternate:
+            # Leave the character at the left visible and build contrast behind the caption.
+            opacity = Image.linear_gradient("L").rotate(90).resize(banner.size)
+            overlay.putalpha(opacity.point(lambda value: round(24 + (shade[3] - 24) * min(1, value / 177))))
         banner = Image.alpha_composite(banner, overlay).convert("RGB")
         self.theme_banner_photo = ImageTk.PhotoImage(banner)
         canvas.delete("all")
         canvas.create_image(0, 0, image=self.theme_banner_photo, anchor="nw")
         text_x = width - 38
-        canvas.create_text(text_x, 67, text=definition["banner_title"], anchor="e", fill=definition["banner_text"], font=(FONT_FAMILY, 22, "bold"))
+        canvas.create_text(text_x, 67, text=definition["banner_title"], anchor="e", fill=title_color, font=(FONT_FAMILY, 22, "bold"))
         canvas.create_text(
             text_x,
             108,
             text=definition["banner_subtitle"],
             anchor="e",
-            fill=definition["banner_muted"],
+            fill=subtitle_color,
             font=(FONT_FAMILY, 11),
         )
+
+    def _appearance_button_text(self) -> str:
+        return "切换浅色" if self.appearance_mode == "dark" else "切换深色"
+
+    def _toggle_appearance(self) -> None:
+        mode = "light" if self.appearance_mode == "dark" else "dark"
+        self._close_rounded_picker()
+        previous = COLORS.copy()
+        self.appearance_mode, palette = theme_palette(self.theme_id, mode)
+        COLORS.update(palette)
+        self._setup_style()
+        self._recolor_widgets(self.root, previous)
+        self._appearance_button.configure(text=self._appearance_button_text())
+        if hasattr(self, "theme_banner"):
+            self._render_theme_banner()
+        try:
+            self._save_ui_preferences(appearance_mode=mode)
+        except OSError as exc:
+            self._log(f"保存浅色／深色设置失败：{exc}")
+
+    def _recolor_widgets(self, widget, previous) -> None:
+        replacements = {color: COLORS[key] for key, color in previous.items()}
+        foregrounds = {previous[key]: COLORS[key]
+                       for key in ("text", "muted", "primary", "primary_hover", "danger")}
+        self._recolor_widget_tree(widget, replacements, foregrounds)
+
+    def _recolor_widget_tree(self, widget, replacements, foregrounds):
+        options = widget.keys()
+        updates = {}
+        for name in ("background", "activebackground", "highlightbackground", "highlightcolor",
+                     "readonlybackground", "disabledbackground", "selectbackground",
+                     "selectcolor", "troughcolor"):
+            if name in options and (color := widget.cget(name)) in replacements:
+                updates[name] = replacements[color]
+        for name in ("foreground", "activeforeground", "disabledforeground", "insertbackground"):
+            if name in options and (color := widget.cget(name)) in foregrounds:
+                updates[name] = foregrounds[color]
+        if "selectforeground" in options and updates.get("selectbackground") == COLORS["primary"]:
+            updates["selectforeground"] = on_accent(COLORS["primary"])
+
+        if isinstance(widget, (RoundedButton, ThinScrollbar)):
+            widget.colors = {key: replacements.get(color, color) for key, color in widget.colors.items()}
+            if updates:
+                widget.configure(**updates)
+            if not updates or isinstance(widget, ThinScrollbar):
+                widget.draw()
+        else:
+            if updates:
+                widget.configure(**updates)
+            if redraw := getattr(widget, "_redraw_on_appearance", None):
+                redraw()
+            elif isinstance(widget, Canvas):
+                for item in widget.find_all():
+                    item_type = widget.type(item)
+                    if item_type in ("image", "window", "bitmap"):
+                        continue
+                    colors = foregrounds if item_type == "text" else replacements
+                    for key, state in widget.itemconfigure(item).items():
+                        if key in ("fill", "outline", "activefill", "activeoutline", "disabledfill",
+                                   "disabledoutline") and state[-1] in colors:
+                            widget.itemconfigure(item, **{key: colors[state[-1]]})
+            elif isinstance(widget, Text):
+                for tag in widget.tag_names():
+                    color = widget.tag_cget(tag, "foreground")
+                    if color in foregrounds:
+                        widget.tag_configure(tag, foreground=foregrounds[color])
+
+        for child in widget.winfo_children():
+            self._recolor_widget_tree(child, replacements, foregrounds)
 
     def _setup_style(self) -> None:
         style = ttk.Style()
@@ -3202,16 +3344,24 @@ class App:
             pass
         self.root.option_add("*Font", f"{{{FONT_FAMILY}}} 10")
         self.root.option_add("*selectBackground", COLORS["primary"])
-        self.root.option_add("*selectForeground", "#ffffff")
+        self.root.option_add("*selectForeground", on_accent(COLORS["primary"]))
+        self.root.option_add("*foreground", COLORS["text"])
+        self.root.option_add("*TCombobox*Listbox.background", COLORS["panel"])
+        self.root.option_add("*TCombobox*Listbox.foreground", COLORS["text"])
         style.configure("TNotebook", background=COLORS["app_bg"], borderwidth=0, tabmargins=(0, 0, 0, 0))
         style.configure("TNotebook.Tab", padding=(18, 9), font=(FONT_FAMILY, 10, "bold"), background=COLORS["panel_alt"], foreground=COLORS["muted"], borderwidth=0)
         style.map("TNotebook.Tab", background=[("selected", COLORS["panel"]), ("active", COLORS["panel"])], foreground=[("selected", COLORS["text"]), ("active", COLORS["text"])])
-        style.configure("Primary.TButton", padding=(18, 11), font=(FONT_FAMILY, 11, "bold"), background=COLORS["primary"], foreground="#ffffff", borderwidth=0, focusthickness=0)
-        style.map("Primary.TButton", background=[("active", COLORS["primary_hover"]), ("pressed", COLORS["primary"])], foreground=[("disabled", COLORS["line_soft"]), ("!disabled", "#ffffff")])
+        style.configure("Primary.TButton", padding=(18, 11), font=(FONT_FAMILY, 11, "bold"), background=COLORS["primary"], foreground=on_accent(COLORS["primary"]), borderwidth=0, focusthickness=0)
+        style.map("Primary.TButton", background=[("active", COLORS["primary_hover"]), ("pressed", COLORS["primary"])], foreground=[("disabled", COLORS["line_soft"]), ("active", on_accent(COLORS["primary_hover"])), ("!disabled", on_accent(COLORS["primary"]))])
         style.configure("TButton", padding=(12, 7), font=(FONT_FAMILY, 10), background=COLORS["panel"], foreground=COLORS["text"], bordercolor=COLORS["line"], lightcolor=COLORS["panel"], darkcolor=COLORS["line"], focusthickness=0)
         style.map("TButton", background=[("active", COLORS["panel_alt"]), ("pressed", COLORS["line_soft"])])
         style.configure("TRadiobutton", background=COLORS["panel"], foreground=COLORS["text"], font=(FONT_FAMILY, 10))
         style.map("TRadiobutton", background=[("active", COLORS["panel"])])
+        style.configure("TCombobox", fieldbackground=COLORS["panel"], foreground=COLORS["text"],
+                        background=COLORS["panel_alt"], bordercolor=COLORS["line"], arrowcolor=COLORS["text"])
+        style.map("TCombobox", fieldbackground=[("readonly", COLORS["panel"])],
+                  foreground=[("readonly", COLORS["text"])])
+        style.configure("TProgressbar", background=COLORS["primary"], troughcolor=COLORS["panel"])
         style.configure("Vertical.TScrollbar", background=COLORS["line_soft"], troughcolor=COLORS["panel"], borderwidth=0, arrowcolor=COLORS["muted"])
 
     def _draw_nav_button(self, index: int, hovered: bool = False) -> None:
@@ -3296,7 +3446,7 @@ class App:
                     bg=COLORS["panel"],
                     fg=COLORS["text"],
                     selectbackground=COLORS["primary"],
-                    selectforeground="#ffffff",
+                    selectforeground=on_accent(COLORS["primary"]),
                     relief="flat",
                     bd=0,
                     highlightthickness=0,

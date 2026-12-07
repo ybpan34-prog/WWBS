@@ -204,6 +204,16 @@ def paint_round(canvas, x0, y0, x1, y1, radius, color):
     return canvas.create_polygon(*points, fill=color, outline='', tags='shape')
 
 
+def on_accent(color):
+    """Choose readable text on a solid accent background."""
+    if not color.startswith("#") or len(color) != 7:
+        return "#ffffff"
+    rgb = [int(color[i:i+2], 16) / 255 for i in (1, 3, 5)]
+    channels = [v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4 for v in rgb]
+    luminance = sum(value * weight for value, weight in zip(channels, (.2126, .7152, .0722)))
+    return "#000000" if luminance > .179 else "#ffffff"
+
+
 class RoundedButton(tk.Canvas):
     def __init__(self, parent, *, colors, text='', command=None, width=130,
                  primary=False, state='normal', font_family='Microsoft YaHei UI', **options):
@@ -268,7 +278,7 @@ class RoundedButton(tk.Canvas):
         paint_round(self, 0, 0, width, height, 9, edge)
         paint_round(self, 1, 1, width-1, height-1, 8, fill)
         self.create_text(width/2, height/2, text=self.label, font=self.text_font,
-                         fill=c['muted'] if disabled else '#ffffff' if self.primary else c['text'])
+                         fill=c['muted'] if disabled else on_accent(fill) if self.primary else c['text'])
 
     def press(self, _event):
         self.pressed = self.control_state != 'disabled'
