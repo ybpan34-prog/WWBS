@@ -3570,7 +3570,7 @@ class App:
                                                ("次数", self.forgery_count, None, lambda *_: None)))
         self._make_start_action_card(
             action_list, "second_solaris", "第二索拉：未名之梦",
-            "从学院活动页或已有存档继续，推进学年并领取限时奖励", self._start_second_solaris, "",
+            "从学院活动页或已有存档继续，推进学年并领取常驻和限时奖励", self._start_second_solaris, "",
             warning_text="由于流程过长，很多情况只能半自动（请见谅!!）",
         )
         self._make_start_action_card(

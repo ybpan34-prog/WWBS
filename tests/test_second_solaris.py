@@ -384,14 +384,56 @@ class SecondSolarisTests(unittest.TestCase):
         self.assertIsNone(review.handbook_action(frame()))
         self.assertIsNotNone(review.handbook_action(screen))
 
-    def test_home_opens_only_reward_category_with_badge(self):
+    def test_home_scans_permanent_rewards_even_without_badge(self):
         labels = (('限时奖励', 124, 581), ('常驻奖励', 124, 812), ('继续旅程', 1504, 918))
         review = RewardReview()
-        self.assertEqual(_overview_action(frame(*labels), '学院首页', review).label, '继续旅程')
+        self.assertEqual(_overview_action(frame(*labels), '学院首页', review).label, '常驻奖励')
         image = Image.new('RGB', (1920, 1080))
         ImageDraw.Draw(image).polygon(((218, 688), (229, 700), (218, 712), (207, 700)), fill='#ef3648')
         screen = frame(*labels, image=image)
+        self.assertEqual(_overview_action(screen, '学院首页', review).label, '常驻奖励')
+        review.checked.add('常驻奖励')
         self.assertEqual(_overview_action(screen, '学院首页', review).label, '继续旅程')
+
+    def test_resuming_in_dorm_opens_the_handbook_once_even_without_a_badge(self):
+        review = RewardReview()
+        screen = frame()
+        self.assertEqual(review.handbook_action(screen, inspect_permanent=True).label,
+                         '打开学院手册核对常驻奖励')
+        self.assertIsNone(review.handbook_action(screen, inspect_permanent=True))
+
+    def test_limited_rewards_completed_or_expired_do_not_finish_permanent_rewards(self):
+        review = RewardReview()
+        review.complete.add('限时奖励')
+        self.assertFalse(review.finished())
+        review.complete.clear()
+        screen = frame(('限时奖励已结束', 1400, 610), ('常驻奖励', 124, 812))
+        self.assertEqual(_overview_action(screen, '学院首页', review).label, '常驻奖励')
+        self.assertFalse(review.finished())
+        review.complete.add('常驻奖励')
+        self.assertTrue(review.finished())
+
+    def test_permanent_rewards_route_uses_remaining_companion_ending(self):
+        review = RewardReview()
+        review.pending['常驻奖励'] = ('通过天马集团的最终考察', '达成长离相伴结局焰火的温度')
+        self.assertEqual(review.companion_goal(), '长离')
+        screen = frame(('加入社团联合', 1450, 540), ('加入学生理事会', 1450, 600))
+        self.assertEqual(screen.story_choice(review.companion_goal()).label, '加入学生理事会')
+
+    def test_reward_list_drags_thumb_when_click_does_not_move_the_list(self):
+        image = Image.new('RGB', (1920, 1080))
+        ImageDraw.Draw(image).rectangle((1834, 167, 1840, 460), fill='#cee8e3')
+        screen = frame(('常驻奖励', 126, 52), ('完成特别委托', 790, 230), ('进行中', 1660, 240),
+                       image=image)
+        review = RewardReview()
+        for _ in range(2):
+            click = review.next(screen, '常驻奖励')
+            self.assertEqual(click.label, '查看下一页常驻奖励')
+            self.assertEqual(click.point[0], 1837)
+            self.assertGreater(click.point[1], 460)
+        drag = review.next(screen, '常驻奖励')
+        self.assertEqual(drag.label, '拖动常驻奖励滚动条')
+        self.assertGreater(drag.drag_to[1], drag.point[1])
 
     def test_academy_home_starts_new_year_only_after_verified_ending_is_recorded(self):
         screen = frame(('继续旅程', 1504, 918), ('开始新学期', 1600, 723))
@@ -399,6 +441,33 @@ class SecondSolarisTests(unittest.TestCase):
         self.assertEqual(_overview_action(screen, '学院首页', review).label, '继续旅程')
         review.start_next_year = True
         self.assertEqual(_overview_action(screen, '学院首页', review).label, '开始新学期')
+
+    def test_final_exam_prefers_the_matching_answer_over_first_visible_card(self):
+        screen = frame(('同一均匀介质中，光发生反射时，反射角等于什么', 1000, 260),
+                       ('入射光线与镜面的夹角', 1190, 505), ('入射角', 1190, 590))
+        self.assertEqual(playable_action(screen, '学院剧情').label, '入射角')
+        screen = frame(('文献资料可以分为哪两类', 1000, 260),
+                       ('一手资料；三手资料', 1190, 505), ('一手资料；二手资料', 1190, 590))
+        self.assertEqual(playable_action(screen, '学院剧情').label, '一手资料；二手资料')
+
+    def test_farewell_can_click_a_marked_venue_at_the_map_edge(self):
+        image = Image.new('RGB', (1920, 1080), '#e0e5d3')
+        ImageDraw.Draw(image).ellipse((1773, 678, 1807, 712), fill='#e59a88')
+        screen = frame(('与伙伴们道别', 1450, 220), ('街道', 1685, 703), image=image)
+        action = FestivalRoute().next(screen)
+        self.assertEqual(action.label, '前往街道道别')
+        self.assertEqual(action.point, (1709, 716))
+
+    def test_farewell_marker_and_pin_recover_a_faded_venue_label(self):
+        image = Image.new('RGB', (1920, 1080), '#e0e5d3')
+        draw = ImageDraw.Draw(image)
+        draw.ellipse((1774, 678, 1804, 708), fill='#e59a88')
+        screen = frame(('与伙伴们道别', 1450, 220), image=image)
+        self.assertNotEqual(FestivalRoute().next(screen).label, '前往灰显标签的道别地点')
+        draw.rectangle((1615, 701, 1665, 735), fill='#d88bb0')
+        action = FestivalRoute().next(screen)
+        self.assertEqual(action.label, '前往灰显标签的道别地点')
+        self.assertEqual(action.point, (1706, 718))
 
     def test_black_narration_requires_continue_symbol(self):
         image = Image.new('RGB', (1920, 1080))
@@ -434,16 +503,31 @@ class SecondSolarisTests(unittest.TestCase):
         self.assertEqual(task.steps[0].action, 'second_solaris')
         self.assertIn('second_solaris', App._normalize_start_action_order(['lahai_blocks']))
 
-    def test_reward_scan_ignores_already_claimed_and_ongoing(self):
-        screen = frame(('常驻奖励', 126, 52), ('第一次见面', 790, 230), ('已领取', 1660, 240),
-                       ('完成特别委托', 790, 390), ('进行中', 1660, 400))
-        self.assertEqual(academy_page(screen), '常驻奖励')
-        review = RewardReview()
-        self.assertLess(review.next(screen, '常驻奖励').wheel, 0)
-        self.assertLess(review.next(screen, '常驻奖励').wheel, 0)
-        self.assertEqual(review.next(screen, '常驻奖励').label, '关闭常驻奖励')
-        self.assertEqual(review.pending['常驻奖励'], ('完成特别委托',))
-        self.assertFalse(review.complete)
+    def test_reward_scan_reports_unfinished_conditions_without_counting_a_15_15_counter(self):
+        pages = (
+            ('完成2个特别委托', '通过天马集团的最终考察', '自由的旅途', '焰火的温度', '真实的世界'),
+            ('与3位伙伴的好感度达到熟识', '将任一属性提升至B级', '获得3个珍蒓道具',
+             '与任一伙伴的好感度达到挚友', '累计获得20000学院徽记'),
+            ('在考试或比赛中取得一次A级成绩', '累计达成2个不同故事结局', '将任一属性提升至S级',
+             '参加检定考试或全国大赛', '达成任意一个故事结局'),
+        )
+        for pending in (True, False):
+            review = RewardReview()
+            review.counts['常驻奖励'] = 15
+            for index, page in enumerate(pages):
+                image = Image.new('RGB', (1920, 1080))
+                top = (167, 445, 710)[index]
+                ImageDraw.Draw(image).rectangle((1834, top, 1840, top+292), fill='#cbdddb')
+                rows = [('常驻奖励', 126, 52)]
+                for card, title in enumerate(page):
+                    y = 218+162*card
+                    rows.append((title, 790, y))
+                    rows.append(('进行中' if pending and index == card == 0 else '已领取', 1660, y+12))
+                result = review.next(frame(*rows, image=image), '常驻奖励')
+                self.assertEqual(result.label, '关闭常驻奖励' if index == 2 else '查看下一页常驻奖励')
+            self.assertEqual(review.pending['常驻奖励'], ('完成2个特别委托',) if pending else ())
+            self.assertEqual('常驻奖励' in review.complete, not pending)
+            self.assertEqual(review.reward_progress('常驻奖励'), '14/15' if pending else '15/15')
 
     def test_reward_scan_recognizes_claimed_rows_without_any_status_text(self):
         image = Image.new('RGB', (1920, 1080), '#acaaa0')
@@ -461,6 +545,13 @@ class SecondSolarisTests(unittest.TestCase):
                        ('进行中', 1656, 561))
         self.assertEqual(academy_page(screen), '常驻奖励')
         self.assertEqual(RewardReview().next(screen, '常驻奖励').label, '领取奖励')
+
+    def test_limited_reward_counter_and_claimed_stamp_complete_the_limited_list(self):
+        screen = frame(('限时奖励', 126, 52), ('14 ／ 14', 1420, 915), ('已领取', 1660, 907))
+        review = RewardReview()
+        self.assertEqual(review.next(screen, '限时奖励').label, '关闭限时奖励')
+        self.assertEqual(review.reward_progress('限时奖励'), '14/14')
+        self.assertFalse(review.finished())
 
     def test_claim_click_requires_separate_active_control(self):
         screen = frame(('限时奖励', 126, 52), ('累计完成14个限时任务', 995, 875), ('领取', 1660, 902))

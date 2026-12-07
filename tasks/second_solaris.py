@@ -19,7 +19,25 @@ from windows_ocr import WindowsOcr
 
 NAME = '第二索拉：未名之梦'
 REWARD_TYPES = ('限时奖励', '常驻奖励')
-REWARD_TOTALS = dict(zip(REWARD_TYPES, (14, 15)))
+PERMANENT_REWARDS = (
+    ('完成2个特别委托', r'完成[2二两]个特别委托'),
+    ('通过天马集团的最终考察', r'天马集团.*最终考察'),
+    ('自由的旅途', r'自由的旅途|卡提希[娅婭].*相伴结局'),
+    ('焰火的温度', r'焰火的温度|长离.*相伴结局'),
+    ('真实的世界', r'真实的世界|达成专属结局'),
+    ('与3位伙伴熟识', r'好感.*熟识'),
+    ('任一属性达B级', r'属性.*b级'),
+    ('获得3个珍藏道具', r'获得[3三]个珍.{0,2}道具'),
+    ('与任一伙伴成为挚友', r'好感.*挚友'),
+    ('累计获得20000学院徽记', r'20000.*徽记'),
+    ('考试或比赛取得A级', r'(考试|比赛).*a级'),
+    ('累计达成2个不同故事结局', r'达成[2二两]个不同.*结局'),
+    ('任一属性达S级', r'属性.*s级'),
+    ('参加检定考试或全国大赛', r'参加检定考试|参加.*全国大赛'),
+    ('达成任意一个故事结局', r'达成任意.*故事结局'),
+)
+PERMANENT_TITLES = {title for title, _ in PERMANENT_REWARDS}
+REWARD_TOTALS = {'限时奖励': 14, '常驻奖励': len(PERMANENT_REWARDS)}
 REWARD_BADGE_REGIONS = {
     '活动页': ((.305, .675, .336, .731), (.305, .811, .336, .871)),
     '学院首页': ((.094, .432, .144, .495), (.094, .627, .144, .690)),
@@ -30,6 +48,8 @@ POLL_INTERVAL = .15
 ACTION_INTERVAL = .22
 REPEAT_INTERVAL = .6
 SCROLL_INTERVAL = .42
+GUIDE_RETRY_INTERVAL = 1.25
+GUIDE_MAX_CLICKS = 3
 STORY_CHOICES = ('积极进取的求学氛围', '学业与逻辑', '综合素质', '加入学生理事会',
                  '回家吧', '乐意奉陪',
                  '和学院周年庆相关', '来送餐', '热红茶', '会长先来吧')
@@ -37,11 +57,27 @@ REPLAY_CHOICES = ('之前在列车上', '昨天在列车上', '手写的钢琴�
                   '回到原本的世界', '回到原来的世界', '休息一下再回去')
 STORY_CHOICE_REGION = (.725, .31, .97, .80)
 ENDING_CARD_REGION = (.54, .36, .94, .80)
-REQUIRED_OUTINGS = ('学院百年校庆', '期末综合测验', '全国大赛预选赛', '成人礼庆典', '最终检定考试', '与同伴们道别')
+REQUIRED_OUTINGS = ('学院百年校庆', '期末综合测验', '全国大赛预选赛', '成人礼庆典',
+                    '最终检定考试', '全国大赛总决赛', '全国大赛决赛', '与同伴们道别')
 ORGANIZATION_ACTIVITIES = {
     '学生理事会': ('学院宣传', '文书处理'),
     '社团联合': ('活动统筹', '协助训练'),
 }
+COMPANION_ROUTES = {
+    '卡提希娅': ('自由的旅途', '社团联合', '健康与美学'),
+    '长离': ('焰火的温度', '学生理事会', '学业与逻辑'),
+}
+COMPANION_COURSES = {
+    '卡提希娅': ('协助训练', '进阶文科课程', '文科课程', '日常锻炼'),
+    '长离': ('进阶理科课程', '理科课程', '课堂助教'),
+}
+
+
+def companion_choices(companion):
+    if not companion:
+        return ()
+    ending, organization, focus = COMPANION_ROUTES[companion]
+    return (f'与{companion}相伴', f'选择{companion}', ending, '同时加入', f'加入{organization}', focus)
 
 
 @dataclass(frozen=True)
@@ -229,9 +265,9 @@ class AcademyFrame(EntranceFrame):
                 return Action(f'外出参加{name}', label.center if label else self.point(.92, .922))
         return None
 
-    def story_choice(self):
+    def story_choice(self, companion=None):
         # The game only offers the replay route once its prerequisites are met.
-        for label in REPLAY_CHOICES + STORY_CHOICES:
+        for label in companion_choices(companion) + REPLAY_CHOICES + STORY_CHOICES:
             if box := self.find(label, region=STORY_CHOICE_REGION):
                 return control(box)
         skip_visible = self.story_skip_visible()
@@ -376,6 +412,35 @@ class FestivalRoute:
         # to its orange festival ribbon. This survives missing building names.
         exploration = '道别' if farewell_map(frame) else '开学前探索' if opening_map(frame) else ''
         home = frame.find('回家', region=(.87, .89, .98, .97))
+        if exploration == '道别':
+            # Peripheral buildings remain clickable by their label even when
+            # the stage-goal card or the edge of the map covers their roof.
+            for name in ('学生理事会', '社团联合', '礼堂', '街道', '操场', '外事联络中心',
+                         '文科教室', '理科教室', '学院商店', '中央广场'):
+                if venue := frame.exact(name, region=(.18, .31, .95, .952)):
+                    x = venue.center[0]/frame.image.width
+                    y = venue.center[1]/frame.image.height
+                    if x > .714 and y < .352:
+                        continue
+                    red, green, blue = np.moveaxis(frame.patch(x+.039, y-.023, .060, .060), -1, 0)
+                    if ((red > 174) & (red-green > 38) & (red-blue > 26)).mean() > .073:
+                        return Action(f'前往{name}道别', venue.center)
+            # The map fades the labels on partially covered venues. Require
+            # both the red event marker and the pink label pin in their usual
+            # relative positions before using the visible label's area.
+            pixels = np.asarray(frame.image, dtype=np.int16)
+            red, green, blue = np.moveaxis(pixels, -1, 0)
+            mask = (red > 174) & (red-green > 38) & (red-blue > 26)
+            _, _, components, centers = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
+            for (_, _, width, height, area), (cx, cy) in zip(components[1:], centers[1:]):
+                x, y = cx/frame.image.width, cy/frame.image.height
+                if not (.27 < x < .96 and .365 < y < .908
+                        and .014 < width/frame.image.width < .024
+                        and .024 < height/frame.image.height < .043 and area/(width*height) > .35):
+                    continue
+                red, green, blue = np.moveaxis(frame.patch(x-.080, y+.024, .027, .039), -1, 0)
+                if ((red > 155) & (red-green > 44) & (blue-green > 12)).mean() > .16:
+                    return Action('前往灰显标签的道别地点', frame.point(x-.043, y+.023))
         if exploration == '开学前探索' and home and (frame.fatigue() or 0) >= 52:
             return Action('回家休息', home.center, key='G')
         left, top = frame.point(.155 if exploration else .145, .13)
@@ -472,6 +537,16 @@ def crop_ocr(ocr, frame, path, cancelled, region):
             word['x'] += left
             word['y'] += top
     return lines
+
+
+def recognize_academy_home(frame, ocr, path, cancelled):
+    """Re-read the home controls separately from the slanted decorative logo."""
+    if not (frame.find('继续旅程', '开始新学期', region=(.57, .51, .99, .99))
+            or frame.find('学院画廊', region=(.08, .69, .32, .95))):
+        return frame
+    controls = crop_ocr(ocr, frame, path, cancelled, (.75, .49, .99, .93))
+    rewards = crop_ocr(ocr, frame, path, cancelled, (.05, .52, .15, .82))
+    return AcademyFrame(frame.image, controls + rewards + frame.lines)
 
 
 def academy_page(frame):
@@ -676,7 +751,7 @@ def academy_page(frame):
             and frame.find('个人背包', region=(.19, .86, .29, .95))):
         if frame.find('个人背包', region=(.48, .04, .66, .11)) and (
                 festival_map(frame)
-                or frame.find('全国大赛预选', region=(.72, .18, .98, .29))
+                or frame.find('全国大赛预选', '全国大赛总决赛', '全国大赛决赛', region=(.72, .18, .98, .29))
                 or frame.find('回家', '中央广场', '理科教室', '学院商店', '教学楼',
                               region=(.21, .21, .99, .97))):
             return '学院地图'
@@ -705,20 +780,48 @@ class RewardReview:
         self.expired = set()
         self.counts = {}
         self.handbook_badge_seen = False
+        self.handbook_first_check = False
         self.start_next_year = False
-        self.first_ending_seen = False
         self.shop_remaining = None
+        self.previous_year_goals = None
+        self.commission_progress = 0
+        self.scroll_recovery_used = False
+        self.scroll_steps = 0
+        self.permanent_rescans = 0
+
+    def finished(self):
+        return ('常驻奖励' in self.complete
+                and ('限时奖励' in self.complete or '限时奖励' in self.expired))
+
+    def reward_progress(self, category):
+        observed = self.rows.get(category, {})
+        keys = PERMANENT_TITLES if category == '常驻奖励' else observed
+        observed_claims = sum(observed.get(title) == '已领取' for title in keys)
+        count = observed_claims if category == '常驻奖励' else self.counts.get(category, observed_claims)
+        return f'{count}/{REWARD_TOTALS[category]}'
+
+    def outstanding_goals(self):
+        return frozenset(self.pending.get('常驻奖励', ())), self.commission_progress
+
+    def companion_goal(self):
+        pending = self.pending.get('常驻奖励', ())
+        return next((name for name, (ending, _, _) in COMPANION_ROUTES.items()
+                     if any(ending in item for item in pending)), None)
 
     def prepare_next_year(self):
-        if self.first_ending_seen:
+        if self.start_next_year:
             return
         self.checked.clear()
         self.category = None
         self.start_next_year = True
-        self.first_ending_seen = True
 
-    def handbook_action(self, frame):
+    def handbook_action(self, frame, *, inspect_permanent=False):
         has_badge = frame.red_badge((.949, .025, .977, .076))
+        if (inspect_permanent and not self.handbook_first_check
+                and '常驻奖励' not in self.checked and '常驻奖励' not in self.complete):
+            self.handbook_first_check = True
+            self.handbook_badge_seen = has_badge
+            return Action('打开学院手册核对常驻奖励', frame.point(.954, .068))
         if not has_badge:
             self.handbook_badge_seen = False
         elif not self.handbook_badge_seen:
@@ -730,11 +833,58 @@ class RewardReview:
 
     def read_counters(self, frame, page):
         start, end = (.265, .34) if page == '活动页' else (.045, .16)
-        for row in frame.rows((start, .55, end, .98)):
-            if match := re.search(r'(\d{1,2})[/／](1[45])', row.text):
+        for row in frame.rows((start, .42, end, .98)):
+            if match := re.search(r'(?<!\d)(\d{1,2})\s*[/／]\s*(1[45])(?!\d)', row.text):
                 value, total = map(int, match.groups())
                 if value <= total:
                     self.counts[REWARD_TYPES[total-14]] = value
+
+    def _permanent_titles(self, frame):
+        titles = {}
+        for row in frame.rows((.40, .154, .654, .941)):
+            source = normalized(row.text)
+            if not re.search(r'[\u4e00-\u9fff]{4}', source):
+                continue
+            if title := next((label for label, pattern in PERMANENT_REWARDS
+                              if re.search(pattern, source)), None):
+                titles[title] = row.center[1] / frame.image.height
+        return tuple((y, title) for title, y in titles.items())
+
+    def _permanent_scroll(self, frame, tasks, states):
+        top, bottom, x = .150, .940, .957
+        strip = frame.patch(x, (top+bottom)/2, .0026, bottom-top)
+        red, green, blue = np.median(strip, axis=1).T
+        highlights = (red > 165) & (green > 197) & (blue > 192) & (green-red > 10)
+        spans = np.flatnonzero(np.diff(np.r_[False, highlights, False])).reshape(-1, 2)
+        start, stop = max(spans, key=lambda span: span[1]-span[0], default=(0, 0))
+        thumb = (top+start/frame.image.height, top+stop/frame.image.height)
+        identified = thumb[1]-thumb[0] > .075
+        signature = tuple(round(pos, 3) for pos in thumb) if identified else (tasks, tuple(states))
+        self.unchanged = self.unchanged+1 if signature == self.previous else 0
+        self.previous = signature
+        if identified:
+            if self.seek_top and thumb[0] > top+.025:
+                if self.unchanged >= 2:
+                    y = sum(thumb)/2
+                    return Action('将常驻奖励滚动条拖回顶部', frame.point(x, y),
+                                  drag_to=frame.point(x, y-(thumb[0]-top)))
+                return Action('返回常驻奖励顶部', frame.point(x, top+.009))
+            self.seek_top = False
+            if thumb[1] >= bottom-.018:
+                return None
+            if self.unchanged >= 2:
+                # If a track click is ignored, drag the measured thumb by a
+                # shorter increment to keep adjacent screens overlapping.
+                y = sum(thumb)/2
+                return Action('拖动常驻奖励滚动条', frame.point(x, y),
+                              drag_to=frame.point(x, y+min(.15, bottom-thumb[1])))
+            return Action('查看下一页常驻奖励', frame.point(x, min(bottom-.009, thumb[1]+.080)))
+        self.seek_top = False
+        if self.unchanged >= 2:
+            if PERMANENT_TITLES <= self.rows['常驻奖励'].keys():
+                return None
+            raise TaskNeedsReview('常驻奖励滚动条未识别，已保留列表，方便核对漏项。')
+        return Action('向下核对常驻奖励', frame.point(.865, .55), -360)
 
     def next(self, frame, page, statuses=None):
         if page not in REWARD_TYPES:
@@ -744,6 +894,9 @@ class RewardReview:
             self.previous = None
             self.unchanged = 0
             self.seek_top = True
+            self.scroll_recovery_used = False
+            self.scroll_steps = 0
+            self.permanent_rescans = 0
             self.rows[page] = {}
         if statuses is None:
             statuses = list(frame.rows((.80, .17, .95, .938)))
@@ -752,11 +905,13 @@ class RewardReview:
             if normalized(status.text) in ('领取', '领取奖励', '可领取'):
                 self.claim_clicked = True
                 self.unchanged = 0
+                self.scroll_steps = 0
                 return control(status)
         self.claim_clicked = False
         if page == '限时奖励':
             for row in frame.rows((.72, .82, .80, .92)):
-                if match := re.search(r'(\d{1,2})[/／]14', row.text):
+                match = re.search(r'(?<!\d)(\d{1,2})\s*[/／]\s*14(?!\d)', row.text)
+                if match and int(match[1]) <= 14:
                     self.counts[page] = int(match[1])
             shop = frame.find('购买商品3次', region=(.39, .16, .66, .72))
             if shop:
@@ -770,26 +925,56 @@ class RewardReview:
                     for row in statuses if row.center[1] >= frame.image.height*.78
             ):
                 self.complete.add(page)
-                return None
+                return Action('关闭限时奖励', frame.point(.954, .068))
 
         # The left edge of each card contains its condition and progress. The
         # fixed graduation-stamp card sits below the limited scrollable list.
         bottom = .744 if page == '限时奖励' else .93
-        tasks = tuple((round(box.center[1]/frame.image.height, 2), normalized(box.text))
-                      for box in frame.rows((.40, .17, .645, bottom))
-                      if len(normalized(box.text)) >= 4 and re.search(r'[\u4e00-\u9fff]', box.text))
-        if not tasks:
+        tasks = self._permanent_titles(frame) if page == '常驻奖励' else tuple(
+            (round(box.center[1]/frame.image.height, 2), normalized(box.text))
+            for box in frame.rows((.40, .17, .645, bottom))
+            if len(normalized(box.text)) >= 4 and re.search(r'[\u4e00-\u9fff]', box.text))
+        if not tasks and page != '常驻奖励':
             return None
         complete = []
         for status in statuses:
             state = normalized(status.text)
-            if state not in ('进行中', '未完成', '已领取', '已完成'):
+            if not tasks or state not in ('进行中', '未完成', '已领取', '已完成'):
                 continue
             y = status.center[1]/frame.image.height
             nearest = min(tasks, key=lambda task: abs(task[0] - (y-.012)))
             if abs(nearest[0]-y) < .043:
-                self.rows.setdefault(page, {})[nearest[1]] = state
+                self.rows[page][nearest[1]] = state
             complete.append(state)
+        if page == '常驻奖励':
+            for y, title in tasks:
+                if title != '完成2个特别委托':
+                    continue
+                for row in frame.rows((.40, y+.026, .512, y+.064)):
+                    if match := re.fullmatch(r'([0-2])\s*[/／]\s*2', row.text.strip()):
+                        self.commission_progress = max(self.commission_progress, int(match[1]))
+            self.scroll_steps += 1
+            if self.scroll_steps > 20:
+                raise TaskNeedsReview('常驻奖励列表滚动后未能到达底部，请查看当前画面。')
+            if action := self._permanent_scroll(frame, tasks, complete):
+                return action
+            observed = self.rows[page]
+            missing = [title for title, _ in PERMANENT_REWARDS if title not in observed]
+            if missing:
+                if self.permanent_rescans:
+                    raise TaskNeedsReview('常驻奖励未核对到：' + '、'.join(missing) + '。')
+                self.permanent_rescans += 1
+                self.seek_top = True
+                self.unchanged = 0
+                self.previous = None
+                return Action('重新从顶部核对常驻奖励', frame.point(.957, .159))
+            self.checked.add(page)
+            self.pending[page] = tuple(title for title, state in observed.items()
+                                       if state in ('进行中', '未完成', '已完成'))
+            if all(observed.get(title) == '已领取' for title in PERMANENT_TITLES):
+                self.complete.add(page)
+                self.counts[page] = REWARD_TOTALS[page]
+            return Action('关闭常驻奖励', frame.point(.954, .068))
         rail_bottom = .734 if page == '限时奖励' else .937
         rail = frame.patch(.957, (.148+rail_bottom)/2, .0026, rail_bottom-.148)
         red, green, blue = np.median(rail, axis=1).T
@@ -798,26 +983,37 @@ class RewardReview:
         if self.seek_top and position is not None and position > frame.image.height*.023:
             if position != self.previous:
                 self.previous = position
-                return Action(f'返回{page}列表顶部', frame.point(.865, .55), 2400)
+                return Action(f'返回{page}列表顶部', frame.point(.865, .55), 1200)
         self.seek_top = False
         signature = ('滚动条', position) if position is not None else (tasks, tuple(complete))
         self.unchanged = self.unchanged+1 if signature == self.previous else 0
         self.previous = signature
         if self.unchanged >= 2:
+            thumb_bottom = .148 + (thumb[-1] + 1) / frame.image.height if position is not None else None
+            if thumb_bottom is not None and thumb_bottom < rail_bottom-.035 and not self.scroll_recovery_used:
+                self.scroll_recovery_used = True
+                self.unchanged = 0
+                x = .957
+                y = .148 + (thumb[0] + thumb[-1]) / (2 * frame.image.height)
+                return Action(f'拖动{page}滚动条', frame.point(x, y), drag_to=frame.point(x, y+.13))
             self.checked.add(page)
             self.pending[page] = tuple(title for title, state in self.rows.get(page, {}).items()
                                        if state in ('进行中', '未完成'))
             observed = self.rows.get(page, {})
             all_claimed = (len(observed) >= REWARD_TOTALS[page]
                            and all(state == '已领取' for state in observed.values()))
-            if self.counts.get(page) == REWARD_TOTALS[page] and all_claimed:
+            if all_claimed:
                 if page != '限时奖励' or any(
                     normalized(row.text) == '已领取'
                     for row in statuses if row.center[1] >= frame.image.height*.78
                 ):
                     self.complete.add(page)
+                    self.counts[page] = REWARD_TOTALS[page]
             return Action(f'关闭{page}', frame.point(.954, .068))
-        return Action(f'向下核对{page}', frame.point(.865, .55), -1200)
+        self.scroll_steps += 1
+        if self.scroll_steps >= 25:
+            raise TaskNeedsReview(f'{page}列表反复滚动仍未到达底部，请查看当前画面。')
+        return Action(f'向下核对{page}', frame.point(.865, .55), -360)
 
 
 class EndingCheckpoint:
@@ -835,6 +1031,7 @@ class EndingCheckpoint:
     def request_alternate(self):
         if self.saved and not self.alternate:
             self.replay_requested = True
+        return self.replay_requested
 
     def slot_date(self, frame):
         x, y = self.slot
@@ -894,24 +1091,29 @@ class EndingCheckpoint:
 
 def _overview_action(frame, page, rewards):
     rewards.read_counters(frame, page)
-    for category, region in zip(REWARD_TYPES[:1], REWARD_BADGE_REGIONS[page]):
-        if category in rewards.checked:
+    if frame.find('限时奖励已结束', '限时奖励已过期', region=(0, .15, .99, .94)):
+        rewards.expired.add('限时奖励')
+        rewards.shop_remaining = None
+    overview_region = (.045, .40, .37, .95)
+    for category, region in zip(REWARD_TYPES, REWARD_BADGE_REGIONS[page]):
+        if category in rewards.complete or category in rewards.expired:
             continue
-        if category == '限时奖励' and frame.find(
-                '限时奖励已结束', '限时奖励已过期', region=(0, .15, .99, .94)):
-            rewards.expired.add(category)
-        if (frame.red_badge(region) or (category not in rewards.complete
-                and rewards.counts.get(category) in (13, 14))):
-            box = frame.find(category, region=(.045, .45, .37, .94))
-            if box:
-                return control(box)
+        if category not in rewards.checked and (
+                category == '常驻奖励' or '常驻奖励' in rewards.complete
+                or frame.red_badge(region) or rewards.counts.get(category) in (13, 14)):
+            if box := frame.find(category, region=overview_region):
+                return Action(category, box.center)
     if page == '活动页':
         return control(frame.find('前往第二索拉学院', region=(.77, .86, .98, .97)))
     if page == '学院手册':
         return Action('返回学院日程', frame.point(.954, .068))
     resume = frame.find('继续旅程', region=(.73, .80, .96, .93))
     new_year = frame.find('开始新学期', region=(.77, .62, .98, .76))
-    if rewards.start_next_year:
+    if rewards.start_next_year and new_year:
+        goals = rewards.outstanding_goals()
+        if goals[0] and rewards.previous_year_goals == goals:
+            outstanding = rewards.pending['常驻奖励']
+            raise TaskNeedsReview('上一学年未推进剩余常驻奖励：' + '、'.join(outstanding) + '。')
         return control(new_year)
     if not resume and frame.red_badge((.876, .805, .909, .849)):
         return Action('继续旅程', frame.point(.81, .86))
@@ -964,7 +1166,7 @@ def _plus_button(frame, row):
     return None
 
 
-def schedule_action(frame, pending, organizations=()):
+def schedule_action(frame, pending, organizations=(), *, companion=None):
     schedule = frame.find('执行日程', '保存日程', '執行日程', region=(.79, .89, .99, .99))
     empty = tuple(row for row in frame.rows((.08, .28, .34, .77))
                   if '暂无安排' in row.text or '暫無安排' in row.text)
@@ -980,15 +1182,27 @@ def schedule_action(frame, pending, organizations=()):
               ('课堂助教', '进阶理科课程', '理科课程', '理組課程', '协助训练', '文科课程', '文組課程'))
     if fatigue < 52 and not day_open and organizations:
         labels = tuple(label for organization in organizations for label in ORGANIZATION_ACTIVITIES[organization]) + labels
+    course_tab = .653 + (.060 if has_commissions else 0)
+    if fatigue < 52 and not day_open and companion and not organizations:
+        preferred = COMPANION_COURSES[companion]
+        if (frame.patch(course_tab, .135, .026, .004).mean() < 180
+                and not any(frame.find(label, region=(.66, .212, .87, .83)) for label in preferred)):
+            return Action('切换到培养相伴结局的课程', frame.point(course_tab, .153))
+        labels = preferred + labels
     task_open = not pending or any('委托' in task for task in pending)
-    if day_open and task_open and frame.find('待执行次数', '待執行次數', region=(.40, .40, .61, .59)):
-        labels = tuple(row.text for row in frame.rows((.675, .245, .85, .62))
-                       if len(normalized(row.text)) >= 5)
+    if fatigue < 52 and day_open and task_open:
+        if frame.find('待执行次数', '待執行次數', region=(.40, .40, .61, .59)):
+            labels = tuple(row.text for row in frame.rows((.675, .245, .85, .62))
+                           if len(normalized(row.text)) >= 5) + labels
+        elif has_commissions and any('特别委托' in task for task in pending):
+            commission = frame.patch(.653, .135, .027, .004)
+            if commission.mean() < 185:
+                return Action('打开特别委托日程', frame.point(.653, .153))
     for label in labels:
         row = frame.find(label, region=(.66, .212, .87, .83))
         if row and (point := _plus_button(frame, row)):
             return Action(f'安排{row.text}', point)
-    if day_open and task_open and has_commissions:
+    if fatigue < 52 and day_open and task_open and has_commissions:
         commission = frame.patch(.653, .135, .027, .004)
         if commission.mean() < 185:
             return Action('打开特别委托日程', frame.point(.653, .153))
@@ -1015,6 +1229,21 @@ def academy_card_choice(frame):
     rows = list(frame.rows((.52, .34, .94, .83)))
     prompt = ''.join(normalized(row.text) for row in question)
     answer_region = (.52, .34, .94, .93)
+    # Resolve the final exam before the generic first-enabled-card fallback.
+    if '反射角' in prompt and ('反射' in prompt or '介质' in prompt):
+        return control(frame.exact('入射角', region=answer_region))
+    if '资料' in prompt and ('分类' in prompt or '分为' in prompt or '文献' in prompt):
+        for row in frame.rows(answer_region):
+            answer = normalized(row.text)
+            if re.fullmatch(r'(一手资料二手资料|一次资料二次资料)', answer):
+                return control(row)
+    if '声音' in prompt or '音色' in prompt:
+        for row in frame.rows(answer_region):
+            if normalized(row.text) in ('音的高低音的大小', '声音的高低声音的大小', '音高音量'):
+                return control(row)
+    if '乐器' in prompt and any(cue in prompt for cue in ('分类', '属于', '类别')):
+        if answer := frame.exact('打击乐器', region=answer_region):
+            return control(answer)
     if '正方形' in prompt and '面积' in prompt and (answer := frame.exact('4倍', '四倍', region=answer_region)):
         return control(answer)
     if '观察规律' in prompt and all(number in prompt for number in ('16', '36')):
@@ -1076,8 +1305,13 @@ def secret_event_choice(frame):
 
 
 def playable_action(frame, page, festival=None, *, skip_commission=False, ceremony_draw_done=False,
-                    alternate_ending=False):
+                    alternate_ending=False, companion=None, aim_commissions=False):
     """Choose the next action from the current academy screen."""
+    if companion and page in (None, '学院说明', '学院剧情'):
+        for label in companion_choices(companion):
+            card = frame.exact(label, region=(.53, .31, .96, .87))
+            if card and academy_card_enabled(frame, card):
+                return control(card)
     if event_choice := secret_event_choice(frame):
         return event_choice
     if page == '学年总结' and frame.story_skip_visible(gap_threshold=190):
@@ -1226,7 +1460,7 @@ def playable_action(frame, page, festival=None, *, skip_commission=False, ceremo
     if page == '学院剧情':
         if card := academy_card_choice(frame):
             return card
-        if choice := frame.story_choice():
+        if choice := frame.story_choice(companion):
             return choice
         if any(row.text for row in frame.rows((.74, .39, .975, .73))
                if re.search(r'[\u4e00-\u9fff]{2}', row.text)):
@@ -1263,6 +1497,10 @@ def playable_action(frame, page, festival=None, *, skip_commission=False, ceremo
                 and (building := frame.find('教学楼', region=(.19, .25, .86, .91)))):
             x, y = building.center
             return Action('前往教学楼参加测验', (x, y-round(.12*frame.image.height)))
+        if frame.find('全国大赛总决赛', '全国大赛决赛', region=(.72, .18, .98, .36)):
+            if auditorium := frame.find('礼堂', region=(.19, .25, .90, .91)):
+                x, y = auditorium.center
+                return Action('前往礼堂参加全国大赛决赛', (x, y-round(.12*frame.image.height)))
         if goal := frame.find('全国大赛预选', '突击考验', region=(.72, .18, .98, .29)):
             marker = frame.patch(.901, .403, .027, .051)
             red, green, blue = np.moveaxis(marker, -1, 0)
@@ -1277,7 +1515,13 @@ def playable_action(frame, page, festival=None, *, skip_commission=False, ceremo
             ('文科教室', '理科教室', '操场') if stats.get('艺术', 0) < 70 < stats.get('知识', 0)
             else ('理科教室', '文科教室', '操场'))
         if frame.weekend():
-            if frame.find('学生理事会', region=(.72, .16, .97, .33)):
+            if aim_commissions and not skip_commission:
+                venue = frame.find('特别委托', region=(.20, .26, .88, .91))
+                if venue:
+                    return Action('前往特别委托地点', venue.center)
+            if companion:
+                labels = (COMPANION_ROUTES[companion][1],) + labels
+            elif frame.find('学生理事会', region=(.72, .16, .97, .33)):
                 labels = ('中央广场', '理科教室', '文科教室', '操场')
             else:
                 labels = ('理科教室', '文科教室', '中央广场', '操场')
@@ -1291,10 +1535,12 @@ def playable_action(frame, page, festival=None, *, skip_commission=False, ceremo
         fatigue = frame.fatigue()
         if fatigue is not None and fatigue >= 52:
             return Action('返回地图休息', frame.point(.954, .068))
+        region = (.18, .30, .45, .75)
+        if not skip_commission:
+            if commission := frame.find('特别委托', region=region):
+                return control(commission)
         if frame.weekend():
-            region = (.18, .30, .45, .75)
-            invitation = None if skip_commission else frame.find('特别委托', region=region)
-            invitation = invitation or frame.find('邀约出行', region=region)
+            invitation = frame.find('邀约出行', region=region)
             if invitation and not frame.find('挚友', region=(.70, .13, .95, .23)):
                 return control(invitation)
         return control(frame.find('居家休息', '课堂助教', '理科课程', '文科课程', '日常锻炼', '校园清洁',
@@ -1322,7 +1568,7 @@ def run_second_solaris(runner):
     interrupted_clicks = 0
     ceremony_draw_done = False
     skip_reminder_handled = False
-    active_guide = False
+    guide_started = None
     clicked_guide = None
     try:
         while not runner.stop_event.is_set():
@@ -1337,14 +1583,23 @@ def run_second_solaris(runner):
             frame = AcademyFrame(image, lines)
             instruction = frame.tutorial_instruction()
             if instruction and not runner.dry_run:
-                if not active_guide:
-                    active_guide = True
-                    missing_since = time.monotonic()
+                now = time.monotonic()
+                if guide_started is None:
+                    guide_started = now
+                    missing_since = now
+                if now-guide_started >= 15:
+                    raise TaskNeedsReview('第二索拉教程仍未推进，请查看当前发光框。')
                 point = frame.tutorial_highlight()
-                if point is not None and not (
-                        clicked_guide and instruction == clicked_guide[0]
-                        and abs(point[0]-clicked_guide[1][0]) <= image.width*.015
-                        and abs(point[1]-clicked_guide[1][1]) <= image.height*.015):
+                if point is not None:
+                    same_target = (clicked_guide and instruction == clicked_guide[0]
+                                   and abs(point[0]-clicked_guide[1][0]) <= image.width*.015
+                                   and abs(point[1]-clicked_guide[1][1]) <= image.height*.015)
+                    attempts = clicked_guide[2] if same_target else 0
+                    ready = (not same_target or (attempts < GUIDE_MAX_CLICKS
+                                                 and now-clicked_guide[3] >= GUIDE_RETRY_INTERVAL))
+                else:
+                    ready = False
+                if ready:
                     if runner.stop_event.is_set():
                         return
                     try:
@@ -1352,29 +1607,30 @@ def run_second_solaris(runner):
                     except ClickTargetChanged:
                         pass
                     else:
-                        clicked_guide = instruction, point
-                        missing_since = time.monotonic()
+                        clicked_guide = instruction, point, attempts + 1, now
+                        missing_since = now
                         unknown_since = None
                         previous_unknown = None
                         action_history.clear()
-                        runner.log('    第二索拉：点击教程发光框。')
+                        runner.log(f'    第二索拉：点击教程发光框（第{attempts+1}次）。')
                         continue
-                if time.monotonic()-missing_since >= 15:
-                    raise TaskNeedsReview('第二索拉教程仍未推进，请查看当前发光框。')
                 runner.stop_event.wait(POLL_INTERVAL)
                 continue
-            active_guide = False
-            clicked_guide = None
+            if guide_started is not None:
+                missing_since = time.monotonic()
+                guide_started = None
+                clicked_guide = None
             page = academy_page(frame)
-            if page is None and frame.find('继续旅程', '开始新学期', region=(.57, .51, .99, .99)):
-                controls = crop_ocr(ocr, frame, status_path, runner.stop_event.is_set, (.75, .49, .99, .93))
-                rewards = crop_ocr(ocr, frame, status_path, runner.stop_event.is_set, (.05, .52, .15, .82))
-                frame = AcademyFrame(image, controls + rewards + lines)
+            if page is None:
+                frame = recognize_academy_home(frame, ocr, status_path, runner.stop_event.is_set)
                 page = academy_page(frame)
-            if page == '日程安排' and not frame.find(
-                    '执行日程', '保存日程', '執行日程', region=(.79, .86, .99, .99)):
-                controls = crop_ocr(ocr, frame, status_path, runner.stop_event.is_set, (.79, .86, .99, .99))
-                frame = AcademyFrame(image, controls + lines)
+            if page == '日程安排':
+                if not frame.find('执行日程', '保存日程', '執行日程', region=(.79, .86, .99, .99)):
+                    controls = crop_ocr(ocr, frame, status_path, runner.stop_event.is_set, (.79, .86, .99, .99))
+                    frame = AcademyFrame(image, controls + frame.lines)
+                if frame.fatigue() is None:
+                    fatigue = crop_ocr(ocr, frame, status_path, runner.stop_event.is_set, (.58, .035, .84, .115))
+                    frame = AcademyFrame(image, fatigue + frame.lines)
             if page == '学院宿舍' and (frame.fatigue() or 0) >= 52 and not frame.required_outing():
                 rest_region = (.72, .61, .96, .73)
                 if not frame.find('居家休息', region=rest_region):
@@ -1393,8 +1649,9 @@ def run_second_solaris(runner):
                 goal = crop_ocr(ocr, frame, status_path, runner.stop_event.is_set, (.714, .127, .971, .361))
                 frame = AcademyFrame(image, goal + frame.lines)
                 page = academy_page(frame)
-            if (page == '学院地图' and not (festival.ceremony or festival_map(frame) or farewell_map(frame) or opening_map(frame))
-                    and not playable_action(frame, page)):
+            if (page == '学院地图' and (farewell_map(frame) or (
+                    not (festival.ceremony or festival_map(frame) or opening_map(frame))
+                    and not playable_action(frame, page)))):
                 landmarks = crop_ocr(ocr, frame, status_path, runner.stop_event.is_set, (.18, .22, .86, .94))
                 home = crop_ocr(ocr, frame, status_path, runner.stop_event.is_set, (.87, .885, .985, .964))
                 frame = AcademyFrame(image, landmarks + home + frame.lines)
@@ -1422,6 +1679,8 @@ def run_second_solaris(runner):
             if page in ('学院宿舍', '学院地图', '学院地点', '特别委托'):
                 detected_date = frame.date()
                 if detected_date is not None and detected_date != current_date:
+                    action_history.clear()
+                    skip_commission = False
                     if current_date is not None and (not festival.ceremony or page == '学院宿舍'):
                         festival = FestivalRoute()
                     current_date = detected_date
@@ -1430,21 +1689,32 @@ def run_second_solaris(runner):
             elif festival.ceremony and (page == '学院宿舍' or page == '学院地图' and frame.find(
                     '周末可邀请伙伴', '学院商店」新品上架', region=(.03, .13, .28, .28))):
                 festival = FestivalRoute()
-                if page in ('学院宿舍', '学院地图'):
-                    preparation = frame.final_preparation()
-                    if preparation is not None:
-                        organizations = preparation
-                    elif current_date is not None and not (9 <= current_date[0] <= 10
-                                                          or current_date[0] == 11 and current_date[1] <= 2):
-                        organizations = ()
+            if page in ('学院宿舍', '学院地图'):
+                preparation = frame.final_preparation()
+                if preparation is not None:
+                    organizations = preparation
+                elif current_date is not None and not (9 <= current_date[0] <= 10
+                                                      or current_date[0] == 11 and current_date[1] <= 2):
+                    organizations = ()
             statuses = None
+            if page is None:
+                reward_page = frame.find(*REWARD_TYPES, region=(.025, .025, .22, .115))
+                if reward_page:
+                    region = (.80, .166, .95, .945)
+                    status_lines = crop_ocr(ocr, frame, status_path, runner.stop_event.is_set, region)
+                    frame = AcademyFrame(image, status_lines + frame.lines)
+                    page = academy_page(frame)
             if page in REWARD_TYPES:
                 region = (.80, .166, .95, .945)
                 status_lines = crop_ocr(ocr, frame, status_path, runner.stop_event.is_set, region)
-                statuses = list(AcademyFrame(image, status_lines).rows(region))
+                statuses = list(AcademyFrame(image, status_lines + frame.lines).rows(region))
+                if page == '常驻奖励':
+                    titles = crop_ocr(ocr, frame, status_path, runner.stop_event.is_set, (.40, .154, .654, .941))
+                    frame = AcademyFrame(image, titles + frame.lines)
             action = checkpoint.next(frame, page) or review.next(frame, page, statuses)
-            if '限时奖励' in review.complete:
-                runner.log('    第二索拉：限时奖励 14/14，毕业季印章已领取。')
+            if review.finished():
+                limited = ('限时奖励已结束' if '限时奖励' in review.expired else '限时奖励 14/14，毕业季印章已领取')
+                runner.log(f'    第二索拉：常驻奖励 15/15，{limited}。')
                 return
             if page == '学院商店购买确认' and action_history and action_history[-1][0] == page:
                 action = None
@@ -1473,15 +1743,16 @@ def run_second_solaris(runner):
             if page in ('活动页', '学院首页', '学院手册'):
                 overview = _overview_action(frame, page, review)
                 action = overview if overview and overview.label in REWARD_TYPES else action or overview
-                if '限时奖励' in review.expired:
-                    raise TaskNeedsReview('第二索拉限时奖励已结束。')
+                if review.finished():
+                    runner.log('    第二索拉：常驻奖励 15/15，限时奖励已结束。')
+                    return
             elif page == '学年结局':
                 button = frame.exact('返回主界面', '返回首页', '返回标题画面', region=(.20, .70, .96, .99))
                 action = control(button)
                 if action:
-                    if frame.find('真实的世界', region=(.28, .10, .77, .77)):
-                        checkpoint.request_alternate()
-                    else:
+                    review.checked.difference_update(REWARD_TYPES)
+                    true_ending = frame.find('真实的世界', region=(.28, .10, .77, .77))
+                    if not (true_ending and checkpoint.request_alternate()):
                         review.prepare_next_year()
             elif page == '选择故事结局':
                 action = control(frame.exact('确认', '确定', region=(.43, .89, .57, .96)))
@@ -1497,15 +1768,20 @@ def run_second_solaris(runner):
                 action = control(frame.exact('确认', '确定', region=(.63, .76, .80, .90)))
             elif page == '日程安排':
                 review.start_next_year = False
-                action = schedule_action(frame, review.pending.get('常驻奖励', ()), organizations)
+                action = schedule_action(frame, review.pending.get('常驻奖励', ()), organizations,
+                                         companion=review.companion_goal())
             elif page == '学院宿舍':
                 review.start_next_year = False
-                action = (action or frame.required_outing() or review.handbook_action(frame)
+                action = (action or frame.required_outing()
+                          or review.handbook_action(
+                              frame, inspect_permanent=current_date is None or current_date >= (4, 1))
                           or playable_action(frame, page, festival))
             elif action is None:
                 action = return_choice or playable_action(
                     frame, page, festival, skip_commission=skip_commission,
-                    ceremony_draw_done=ceremony_draw_done, alternate_ending=checkpoint.alternate)
+                    ceremony_draw_done=ceremony_draw_done, alternate_ending=checkpoint.alternate,
+                    companion=review.companion_goal(),
+                    aim_commissions='完成2个特别委托' in review.pending.get('常驻奖励', ()))
                 if page == '跳过剧情确认' and not skip_reminder_handled and frame.find(
                         '本次登录不再提醒', region=(.43, .466, .61, .53)):
                     checkbox = frame.patch(.448, .496, .008, .015)
@@ -1516,6 +1792,10 @@ def run_second_solaris(runner):
                 if action is None and review.claim_clicked and frame.find(
                         '获得', '奖励获得', region=(.36, .12, .64, .38)):
                     action = control(frame.exact('确定', '确认', region=(.36, .72, .65, .97)))
+                    if action is None:
+                        prompt = frame.find('点击空白处继续', '点击空白处关闭', region=(.34, .74, .66, .97))
+                        if prompt:
+                            action = Action('关闭奖励弹窗', (round(image.width * .27), prompt.center[1]))
             if action is None:
                 now = time.monotonic()
                 if page is None:
@@ -1530,7 +1810,10 @@ def run_second_solaris(runner):
                 if now-missing_since >= timeout:
                     if page == '学院地图' and festival_map(frame):
                         raise TaskNeedsReview('校庆地图未找到其他可识别的入口，已保留当前画面。')
-                    raise TaskNeedsReview(f'{NAME}停在{page or "未识别的活动界面"}，请查看当前游戏画面。')
+                    pending = '、'.join(review.pending.get('常驻奖励', ()))
+                    detail = f'，仍待完成：{pending}' if pending else ''
+                    raise TaskNeedsReview(f'{NAME}停在{page or "未识别的活动界面"}，'
+                                          f'常驻奖励 {review.reward_progress("常驻奖励")}{detail}。')
                 runner.stop_event.wait(POLL_INTERVAL)
                 continue
             missing_since = time.monotonic()
@@ -1550,7 +1833,8 @@ def run_second_solaris(runner):
                             if page == '学院书信' else
                             tuple(row.text for row in frame.rows((.04, .29, .39, .48)))
                             if page == '学院玩法说明' else ())
-                map_target = tuple(round(value/40) for value in action.point) if page == '学院地图' else ()
+                map_target = (tuple(round(value/32) for value in action.point)
+                              if page in (*REWARD_TYPES, '学院地图') else ())
                 key = page, date_key, action.label, schedule_state, dialogue, map_target
                 if action_history and action_history[-1] == key:
                     repeat_interval = 1.1 if page in ('校庆解谜', '未拆学院书信') else REPEAT_INTERVAL
@@ -1563,6 +1847,16 @@ def run_second_solaris(runner):
                     key = page, date_key, action.label, schedule_state, dialogue, map_target
                 if page == '学院地图' and action.label == '回家' and action_history.count(key) == 2:
                     action = Action(action.label, action.point, key='G')
+                if (page == '学院地图' and action.label.startswith('前往')
+                        and action.label.endswith(('道别', '道别地点'))
+                        and farewell_map(frame) and action_history.count(key) in (1, 2)):
+                    x, y = action.point
+                    # Some venues accept clicks on their building only. Keep
+                    # clear of the stage-goal panel if the roof sits under it.
+                    roof = y-round(.113*image.height)
+                    if x > image.width*.716 and image.height*.118 < roof < image.height*.352:
+                        roof = y-round(.039*image.height)
+                    action = Action(action.label, (x, roof))
                 if action.label == '确认当前事件选项' and action_history.count(key):
                     action = Action(action.label, action.point)
                 if (page in ('跳过剧情确认', '学院通知', '未拆学院书信', '学院书信',
@@ -1610,6 +1904,7 @@ def run_second_solaris(runner):
                 if action.label == '本次登录不再确认剧情跳过':
                     skip_reminder_handled = True
                 if page == '学院首页' and action.label == '开始新学期':
+                    review.previous_year_goals = review.outstanding_goals()
                     ceremony_draw_done = False
                     checkpoint = EndingCheckpoint()
                 if action == return_choice:
@@ -1620,12 +1915,11 @@ def run_second_solaris(runner):
                     return_confirmations = 0
                 runner.log(f'    第二索拉：{action.label}')
                 if page in review.checked and page in REWARD_TYPES:
-                    count = review.counts.get(page)
-                    progress = f'{count}/{REWARD_TOTALS[page]}' if count is not None else '未读到总进度'
-                    runner.log(f'    第二索拉：{page} {progress}。')
+                    runner.log(f'    第二索拉：{page} {review.reward_progress(page)}。')
                 if review.claim_clicked and page not in REWARD_TYPES:
                     review.claim_clicked = False
-            runner.stop_event.wait(SCROLL_INTERVAL if action.wheel else ACTION_INTERVAL)
+            runner.stop_event.wait(SCROLL_INTERVAL if action.wheel or (
+                page in REWARD_TYPES and action.label not in ('领取', '领取奖励', '可领取')) else ACTION_INTERVAL)
     except InterruptedError:
         if not runner.stop_event.is_set():
             raise
