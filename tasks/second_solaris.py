@@ -1178,7 +1178,10 @@ def schedule_action(frame, pending, organizations=(), *, companion=None):
     if fatigue is None:
         return None
     day_open = any(row.center[0] < frame.image.width*.22 for row in empty)
-    has_commissions = frame.patch(.833, .127, .026, .004).mean() > 157
+    red, green, blue = np.moveaxis(frame.patch(.653, .154, .034, .037), -1, 0)
+    hourglass = (red > 168) & (green > 120) & (red-green > 13) & (green-blue > 23)
+    has_commissions = hourglass.mean() > .16
+    commission_selected = has_commissions and frame.patch(.633, .153, .012, .012).mean() > 190
     labels = (('居家休息',) if fatigue >= 52 else
               ('前台收银', '前臺收銀', '点单服务', '點單服務') if day_open else
               ('课堂助教', '进阶理科课程', '理科课程', '理組課程', '协助训练', '文科课程', '文組課程'))
@@ -1186,7 +1189,9 @@ def schedule_action(frame, pending, organizations=(), *, companion=None):
         labels = tuple(label for organization in organizations for label in ORGANIZATION_ACTIVITIES[organization]) + labels
     task_open = not pending or any('委托' in task for task in pending)
     if fatigue < 52 and task_open:
-        if frame.find('待执行次数', '待執行次數', region=(.40, .30, .64, .68)):
+        commission_detail = any('待执行次数' in normalized(row.text) or '待執行次數' in normalized(row.text)
+                                for row in frame.rows((.40, .30, .64, .68)))
+        if commission_selected or commission_detail:
             existing = tuple(normalized(row.text) for row in frame.rows((.095, .25, .244, .77)))
             for row in frame.rows((.675, .212, .85, .83)):
                 title = normalized(row.text)
@@ -1196,9 +1201,7 @@ def schedule_action(frame, pending, organizations=(), *, companion=None):
                 if point := _plus_button(frame, row):
                     return Action(f'安排{row.text}', point)
         elif has_commissions and any('特别委托' in task for task in pending):
-            commission = frame.patch(.653, .135, .027, .004)
-            if commission.mean() < 185:
-                return Action('打开特别委托日程', frame.point(.653, .153))
+            return Action('打开特别委托日程', frame.point(.653, .153))
     course_tab = .653 + (.060 if has_commissions else 0)
     if fatigue < 52 and not day_open and companion and not organizations:
         preferred = COMPANION_COURSES[companion]
@@ -1210,10 +1213,8 @@ def schedule_action(frame, pending, organizations=(), *, companion=None):
         row = frame.find(label, region=(.66, .212, .87, .83))
         if row and (point := _plus_button(frame, row)):
             return Action(f'安排{row.text}', point)
-    if fatigue < 52 and day_open and task_open and has_commissions:
-        commission = frame.patch(.653, .135, .027, .004)
-        if commission.mean() < 185:
-            return Action('打开特别委托日程', frame.point(.653, .153))
+    if fatigue < 52 and day_open and task_open and has_commissions and not commission_selected:
+        return Action('打开特别委托日程', frame.point(.653, .153))
     tab = (.773 if fatigue >= 52 else .713 if day_open else .653) + (.060 if has_commissions else 0)
     selector = frame.patch(tab, .135, .026, .004)
     # A selected tab has a light tab body, so re-clicking it cannot reveal more.

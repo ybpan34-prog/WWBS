@@ -501,8 +501,10 @@ class SecondSolarisTests(unittest.TestCase):
         draw.rectangle((1680, 310, 1780, 366), fill='#254b68')
         draw.line((1715, 338, 1745, 338), fill='#faf8ea', width=8)
         draw.line((1730, 323, 1730, 353), fill='#faf8ea', width=8)
+        draw.rectangle((1204, 137, 1307, 198), fill='#f1e6ca')
+        draw.rectangle((1234, 146, 1274, 186), fill='#e9ba62')
         screen = frame(('疲劳度预览', 1080, 55), ('30%', 1340, 55),
-                       ('待执行次数', 878, 485), ('所言所得，行棋定式', 1320, 314),
+                       ('所言所得，行棋定式', 1320, 314),
                        ('所言所得，行棋走式', 231, 315), ('暂无安排', 484, 381),
                        ('执行日程', 1720, 1012), image=image)
         result = schedule_action(screen, ('完成2个特别委托',), companion='卡提希娅')
