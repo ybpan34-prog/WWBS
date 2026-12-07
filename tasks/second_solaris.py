@@ -620,6 +620,9 @@ def academy_page(frame):
     if (frame.find('选择属于你的', region=(.025, .16, .47, .27))
             and frame.find('故事结局', region=(.14, .16, .47, .27))):
         return '选择故事结局'
+    if frame.find('有顾客来啦', region=(.40, .12, .61, .22)) and frame.find(
+            '顾客', '推荐', region=(.26, .22, .73, .31)):
+        return '学院兼职点单'
     if frame.exact('获得', region=(.42, .20, .58, .31)) and frame.find(
             '点击空白处继续', region=(.36, .84, .64, .94)):
         return '奖励结算'
@@ -1356,6 +1359,21 @@ def playable_action(frame, page, festival=None, *, skip_commission=False, ceremo
     if page is None and frame.find('中央广场', region=(.04, .14, .27, .25)) and frame.find(
             '特别刮奖', region=(.70, .43, .98, .57)):
         return Action('离开校庆广场', frame.point(.954, .068))
+    if page == '学院兼职点单':
+        prompt = ''.join(normalized(row.text) for row in frame.rows((.25, .22, .76, .32)))
+        labels = ()
+        if any(cue in prompt for cue in ('口味刺激', '重口味', '香辣')):
+            labels = ('冒菜',)
+        elif any(cue in prompt for cue in ('清淡', '蔬菜', '爽口')):
+            labels = ('沙拉',)
+        elif any(cue in prompt for cue in ('冰凉', '甜品', '解暑')):
+            labels = ('冰激凌', '冰淇淋')
+        if labels and (answer := frame.find(*labels, region=(.28, .55, .72, .85))):
+            y = answer.center[1]/frame.image.height
+            red, green, blue = np.moveaxis(frame.patch(.280, y, .012, .074), -1, 0)
+            selected = ((red > 210) & (green > 190) & (blue < 155)).mean() > .12
+            return Action(answer.text, answer.center, key='F' if selected else '')
+        return Action('确认当前点单选项', frame.point(.72, .58), key='F')
     if page == '奖励结算':
         return control(frame.find('点击空白处继续', region=(.36, .84, .64, .94)))
     if page in ('跳过剧情确认', '学院出行确认', '校庆探索结束确认', '学生组织确认'):

@@ -446,6 +446,13 @@ class SecondSolarisTests(unittest.TestCase):
         review.start_next_year = True
         self.assertEqual(_overview_action(screen, '学院首页', review).label, '开始新学期')
 
+    def test_cashier_event_uses_the_requested_flavor(self):
+        screen = frame(('有顾客来啦！', 860, 184),
+                       ('顾客说想来一份口味刺激的食物，该向他推荐哪份商品呢', 548, 256),
+                       ('超大份冰激凌', 580, 620), ('青枝月桂沙拉', 580, 740), ('今州冒菜', 580, 852))
+        self.assertEqual(academy_page(screen), '学院兼职点单')
+        self.assertEqual(playable_action(screen, '学院兼职点单').label, '冒菜')
+
     def test_final_exam_prefers_the_matching_answer_over_first_visible_card(self):
         screen = frame(('同一均匀介质中，光发生反射时，反射角等于什么', 1000, 260),
                        ('入射光线与镜面的夹角', 1190, 505), ('入射角', 1190, 590))
