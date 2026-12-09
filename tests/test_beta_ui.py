@@ -7,11 +7,72 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import Mock, patch
 import tkinter as tk
+from PIL import Image
 import app
 from chat_history import ChatHistory
 
 
 class BetaUiTests(unittest.TestCase):
+    def test_pet_menu_and_size_submenu_use_readable_native_colors(self):
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            root.option_add("*foreground", "#ffffff")
+            with tempfile.TemporaryDirectory() as tmp:
+                frames = Path(tmp)
+                for state in app.DesktopPet.STATE_DELAYS:
+                    if state != "landing":
+                        (frames/state).mkdir()
+                        Image.new("RGBA", (24, 24), "navy").save(frames/state/"00.png")
+                pet = app.DesktopPet(root, frames, visible=False, commands={"pet_size_100": Mock()})
+                size_index = next(i for i in range(pet.menu.index("end") + 1)
+                                  if pet.menu.type(i) == "cascade")
+                submenu = root.nametowidget(pet.menu.entrycget(size_index, "menu"))
+                for menu in (pet.menu, submenu):
+                    self.assertEqual(str(menu.cget("foreground")), "SystemMenuText")
+                    self.assertNotEqual(root.winfo_rgb(menu.cget("foreground")),
+                                        root.winfo_rgb(menu.cget("background")))
+                self.assertEqual(submenu.entrycget(0, "label"), "100%")
+        finally:
+            root.destroy()
+
+    def test_pet_composer_stays_visible_and_refreshes_after_sending(self):
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                instance = app.App.__new__(app.App)
+                instance.root = root
+                instance.pet_id = "xiuan"
+                instance.pet_name = "守岸人"
+                instance.desktop_pet = None
+                instance.chat_history = ChatHistory(Path(tmp)/"history.json")
+
+                def send(text):
+                    instance._record_pet_chat("你", text)
+                    return True
+
+                instance._send_pet_chat_message = Mock(side_effect=send)
+                instance._show_pet_chat_composer()
+                root.update()
+                dialog = instance._pet_chat_composer
+                editor = instance._pet_chat_editor
+                self.assertTrue(dialog.winfo_viewable())
+                editor.insert("1.0", "还在吗")
+                editor.event_generate("<Return>")
+                root.update()
+                instance._send_pet_chat_message.assert_called_once_with("还在吗")
+                self.assertTrue(dialog.winfo_viewable())
+                self.assertEqual(editor.get("1.0", "end-1c"), "")
+                instance._record_pet_chat("守岸人", "我在")
+                self.assertIn("我在", instance._pet_chat_composer_history.get("1.0", "end"))
+                instance._show_pet_chat_composer()
+                self.assertIs(instance._pet_chat_composer, dialog)
+                dialog.destroy()
+                self.assertFalse(instance._pet_chat_dialog_open)
+        finally:
+            root.destroy()
+
     def test_each_theme_switches_live_and_preserves_settings(self):
         root = tk.Tk()
         root.withdraw()

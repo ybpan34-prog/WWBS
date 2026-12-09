@@ -17,6 +17,7 @@ a = Analysis(
         ('wwbs-version.json', '.'),
         ('release-notes-v1.6.4-summary.md', '.'),
         ('release-notes-v1.6.6.md', '.'),
+        ('release-notes-v1.6.7.md', '.'),
         ('wwbs.ico', '.'),
         ('assets/run-notice', 'assets/run-notice'),
         ('assets/rain', 'assets/rain'),

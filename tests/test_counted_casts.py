@@ -31,6 +31,25 @@ class CountedCastTests(unittest.TestCase):
                 runner._sleep_interruptible.assert_not_called()
                 self.assertEqual([call.args for call in controller.press_key.call_args_list], [("Q", 120)]*2)
 
+    def test_legacy_echo_goes_directly_to_next_module_with_or_without_idle(self):
+        for background_idle in (False, True):
+            with self.subTest(background_idle=background_idle):
+                modules = [new_module("echo"), new_module("dodge"), new_module("idle_attack")]
+                clock = RotationClock(modules, 0, background_idle=background_idle)
+                clock.next_action(0)
+                controller = Mock()
+                runner = app.TaskRunner(controller, Mock())
+                runner._rotation_slot = 1
+                runner._rotation_idle_worker = Mock()
+                runner._sleep_interruptible = Mock()
+                action = clock.next_action(.01)
+                self.assertEqual(action["kind"], "echo")
+                with patch("tasks.combat_4c.time.monotonic", return_value=.13):
+                    runner._run_rotation_action(action, clock, "E", "R", threading.Event(), threading.Lock())
+                controller.press_key.assert_called_once_with("Q", 120)
+                runner._sleep_interruptible.assert_not_called()
+                self.assertEqual(clock.next_action(.13)["kind"], "dodge")
+
     def test_counted_echo_sends_q_three_times_and_legacy_echo_keeps_its_interval(self):
         counted = dict(new_module("echo_count"), value=3)
         repeating = dict(new_module("echo"), interval=2)

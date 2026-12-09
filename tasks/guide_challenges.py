@@ -1,5 +1,4 @@
 """Guide navigation for material domains and the opt-in story dialog task."""
-import ctypes
 from functools import lru_cache
 from pathlib import Path
 import time
@@ -13,6 +12,7 @@ from tasks.combat_4c_entrance import EntranceFrame
 from tasks.daily_checks import DailyStepChecks
 from tasks.daily_team import team_start_target
 from tasks.models import TaskNeedsReview
+from windows_client import BlankGameCapture, ClickTargetChanged
 from windows_ocr import WindowsOcr
 
 
@@ -107,43 +107,80 @@ def _story_skip_icon(image):
 
 
 def _skip_target(frame, pending):
-    if pending and frame.find('是否跳过', '确认跳过', '跳过后', region=(.20,.25,.80,.67)):
-        button = frame.find('确认', '确定', '跳过', region=(.49,.52,.79,.78))
-        return ('confirm', button.center) if button else (None, None)
-    button = frame.find('跳过', region=(.015,.018,.20,.15))
+    dialog = frame.find('是否跳过', '确认跳过', '确定跳过', '跳过当前剧情',
+                        region=(.20,.22,.80,.64))
+    if dialog or (pending and frame.find('跳过后', region=(.20,.28,.80,.64))):
+        button = frame.find('确认', '确定', '跳过', region=(.49,.52,.79,.83))
+        if button and (not dialog or button.y > dialog.y + dialog.height):
+            return 'confirm', button.center
+        return None, None
+    button = frame.find('跳过', 'skip', region=(.015,.014,.22,.235))
+    if button is None:
+        button = frame.find('跳过剧情', 'skip', region=(.77,.014,.99,.235))
     point = button.center if button else _story_skip_icon(frame.image)
     return ('skip', point) if point else (None, None)
+
+
+def _same_story_target(previous, target, size):
+    if previous is None or target[1] is None or target[0] != previous[0]:
+        return False
+    return all(abs(current - last) <= length * .012
+               for current, last, length in zip(target[1], previous[1], size))
 
 
 def run_story_skip(runner):
     if runner.dry_run:
         return
     controller = runner.controller
-    foreground = lambda: ctypes.windll.user32.GetForegroundWindow() == controller.hwnd
-    ocr = WindowsOcr()
-    frames = GuideFrames(runner, ocr)
+    ocr = None
     pending_until = next_click = 0.
     previous = None
     runner.log('    剧情跳过已开启。切回鸣潮后开始识别，关闭开关或按停止键可结束。')
     try:
+        try:
+            ocr = WindowsOcr()
+        except (OSError, RuntimeError) as exc:
+            runner.log(f'    剧情跳过无法启动文字识别，使用跳过图标识别。{exc}')
         while not runner.stop_event.is_set():
-            if not foreground():
+            if not controller.is_foreground():
                 previous = None
                 runner._sleep_interruptible(.5)
                 continue
-            controller.screencap(SCREENSHOT, bring_to_front=False, tolerate_blank=True)
-            now = time.monotonic()
-            target = _skip_target(frames.read(SCREENSHOT), now < pending_until)
-            if (target[1] is not None and target == previous and now >= next_click
-                    and foreground() and frames.tap(target[1])):
-                pending_until = now+6 if target[0] == 'skip' else 0.
-                next_click = now+.6
+            try:
+                controller.screencap(SCREENSHOT, foreground_only=True)
+                with Image.open(SCREENSHOT) as source:
+                    image = source.copy()
+                lines = []
+                if ocr is not None:
+                    try:
+                        lines = ocr.recognize(SCREENSHOT, cancelled=runner.stop_event.is_set)
+                    except InterruptedError:
+                        if runner.stop_event.is_set():
+                            return
+                        raise
+                    except RuntimeError as exc:
+                        runner.log(f'    剧情跳过的文字识别不可用，将继续识别跳过图标。{exc}')
+                        worker, ocr = ocr, None
+                        worker.close()
+                now = time.monotonic()
+                target = _skip_target(EntranceFrame(image, lines), now < pending_until)
+                if not controller.is_foreground():
+                    previous = None
+                elif (_same_story_target(previous, target, image.size)
+                      and now >= next_click and not runner.stop_event.is_set()):
+                    result = controller.tap(*target[1], precise=True, verify_bounds=True, foreground_only=True)
+                    previous = None
+                    if not result.get('cancelled'):
+                        pending_until = now + 12 if target[0] == 'skip' else 0.
+                        next_click = now + .65
+                else:
+                    previous = target
+            except (BlankGameCapture, ClickTargetChanged):
                 previous = None
-            else:
-                previous = target
             runner._sleep_interruptible(.35)
     finally:
-        ocr.close()
+        if ocr is not None:
+            ocr.close()
 
 
 class ForgeryChallenge(GuideFrames):

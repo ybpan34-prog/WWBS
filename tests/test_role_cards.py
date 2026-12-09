@@ -1,3 +1,4 @@
+import copy
 import itertools
 import tempfile
 import tkinter as tk
@@ -62,7 +63,7 @@ class RoleOrderTests(unittest.TestCase):
                                        rotation_presets={mode: [new_module("skill", 1), new_module("skill", 3)]},
                                        rotation_orders={mode: [3, 2, 1]})
                 runner._sleep_interruptible = Mock()
-                runner._inspect_4c_battle_state = Mock(return_value=(True, False))
+                runner._inspect_4c_battle_state = Mock(return_value=True)
                 runner._capture_for_matching = Mock()
                 runner._daily_reward_stage_present = Mock(return_value=False)
                 runner._daily_combat_visible = Mock(return_value=True)
@@ -96,6 +97,38 @@ class RoleCardUiTests(unittest.TestCase):
         self.root.destroy()
         self.config_patch.stop()
         self.tmp.cleanup()
+
+    def test_module_edit_saves_only_the_opened_preset_when_module_ids_match(self):
+        original = self.ui._rotation_current_preset()
+        variant = copy.deepcopy(original)
+        variant.update(id="variant", name="变体")
+        self.ui.rotation_store["presets"].append(variant)
+        self.ui.rotation_store["modes"]["tower"] = variant["id"]
+        module_id = original["modules"][0]["id"]
+        old_value = original["modules"][0]["value"]
+        # The currently visible preset can differ from the preset opened by the editor.
+        self.ui._rotation_save_module_edit(variant["id"], module_id, interval=6)
+        actual = load_store(self.path)
+        presets = {p["id"]: p for p in actual["presets"]}
+        self.assertEqual(presets[variant["id"]]["modules"][0]["interval"], 6)
+        self.assertEqual(presets[original["id"]]["modules"][0], original["modules"][0])
+        self.assertEqual(presets[original["id"]]["modules"][0]["value"], old_value)
+        self.assertEqual(actual["modes"]["tower"], variant["id"])
+
+    def test_binding_status_follows_current_preset_and_task_assignment(self):
+        original = self.ui._rotation_current_preset()
+        variant = copy.deepcopy(original)
+        variant.update(id="variant", name="变体")
+        self.ui.rotation_store["presets"].append(variant)
+        self.ui._rotation_editing_id = variant["id"]
+        self.ui._rotation_rebuild_cards()
+        self.assertIn("尚未分配", self.ui._rotation_binding_status.get())
+        self.ui.rotation_mode_choices["tower"].set(variant["name"])
+        self.ui._rotation_assign_mode("tower")
+        self.assertIn("自动战斗", self.ui._rotation_binding_status.get())
+        saved = load_store(self.path)
+        self.assertEqual(saved["modes"]["tower"], variant["id"])
+        self.assertEqual(saved["modes"]["daily"], original["id"])
 
     def test_full_flow_view_zooms_and_edits_the_same_preset_then_returns(self):
         preset = self.ui._rotation_current_preset()

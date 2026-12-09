@@ -1,8 +1,10 @@
+import argparse
 import json
 import copy
 import ctypes
 from ctypes import wintypes
 import io
+import math
 import os
 import queue
 import re
@@ -19,6 +21,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tkinter import BOTH, END, LEFT, RIGHT, TOP, X, BooleanVar, Canvas, Checkbutton, Entry, Frame, Label, Listbox, Radiobutton, StringVar, Text, Tk, TclError, filedialog, messagebox, ttk
+from tkinter import Toplevel as TkToplevel
 from tkinter import font as tkfont
 
 from PIL import Image, ImageTk
@@ -41,7 +44,7 @@ from local_settings import (apply_import, bootstrap_own_settings, default_search
                             snapshot_settings, describe_import, save_import_receipt, verify_import_receipt, changed_settings, excluded_settings_source)
 from combat_rotation import ACTION_SPECS, COMBAT_MODES, SLOT_NAMES, SWITCH_ACTIONS, active_modules, default_store, load_store, new_module, save_store, validate_store
 from combat_seed import decode_seed, export_seed, import_seed
-from seed_library import download_seed, search_seeds, upload_seed
+from seed_library import MAX_AUTHOR_LENGTH, download_seed, normalize_author, search_seeds, upload_seed
 from rain_effect import RAIN_MODES, RAIN_LEVELS, RAIN_STRENGTHS, load_rain_settings, normalize_rain_settings
 from rain_overlay import DesktopRain
 from rain_music import RainMusic
@@ -112,8 +115,9 @@ DEFAULT_CONFIG = USER_SETTINGS_DIR / "weekly_tasks.json"
 TEMPLATES_DIR = APP_DIR / "templates"
 DEFAULT_GROUP_KEY = "default"
 APP_ICON = APP_DIR / "wwbs.ico"
-APP_VERSION = "1.6.6"
-APP_BUILD = 8
+APP_VERSION = "1.6.7"
+APP_BUILD = 1
+FREE_NOTICE = "B站作者：屑饼干吃腻了，本工具完全免费，请勿付费购买，谨防诈骗"
 COMBAT_PRESETS_CONFIG = (Path(sys.executable).resolve().parent
                          if getattr(sys, "frozen", False) else APP_DIR) / "combat-presets.json"
 RUN_NOTICE_DIR = APP_DIR / "assets" / "run-notice"
@@ -208,6 +212,7 @@ UPDATE_NOTICE = """v1.3.5 更新内容
 2. 请将游戏窗口调整为 1920*1080p 或等比例缩放。
 3. 请先完成周本的新手教程，并将速度调整至 MAX。"""
 UPDATE_HISTORY = [
+    ('v1.6.7', (APP_DIR / 'release-notes-v1.6.7.md').read_text(encoding='utf-8').strip()),
     ('v1.6.6', (APP_DIR / 'release-notes-v1.6.6.md').read_text(encoding='utf-8').strip()),
     ('v1.6.5', '### 构建 1\n\n- 快捷任务新增「第二索拉：未名之梦」，推进学院日程并领取限时奖励。\n- 学院商店按可用学院徽记选择低价商品，支持从活动页或已有进度继续。\n- 学年总结支持右上角跳过，守岸人后日谈提示可自动确认。\n- 验收目标为限时奖励 14/14 和「第二索拉毕业季」印章。\n\n### 构建 2\n\n- 修复一键日常从终端进入索拉指南时的识别顺序，并延长页面复核时间。\n- 任务运行时自动隐藏桌宠，任务结束后恢复。原来隐藏的桌宠保持隐藏。\n\n### 构建 3\n\n- 「深塔挑战」更名为「自动战斗」，新增指定快捷任务和自动战斗快捷键，三组快捷键均可自定义。\n- 战斗排轴模块之间加入默认 0.3 秒间隔，旧排轴无需修改。\n- 移除「周常拿满星声」快捷任务。\n- 修复任务结束时桌宠提示丢失、日常失败误报周常和旧排轴缺少驻场时间时的报错。\n\n### 构建 4\n\n- 程序内更新公告累计显示 1.6.5 各构建的变更。\n\n### 构建 5\n\n- 第二索拉等待特别委托引导结束，再继续学院地图流程。\n- 修复回家未推进及「黑暗沉重的秘密」选项卡住。\n- 任务首次遇到运行异常时自动重试，15 秒内再次异常则停止。\n\n### 构建 6\n\n- 修复学院剧情单句推进点击位置，并扩大台词变化的识别范围。\n- 修复「第二索拉：未名之梦」新档反复点击锁定选项的问题。'),
     ('v1.6.4', (APP_DIR / 'release-notes-v1.6.4-summary.md').read_text(encoding='utf-8').strip()),
@@ -448,7 +453,7 @@ ZIP首次启动自动检测；更新后自动继承原设置。设置保存在EX
 - 桌宠 Agent 增加 DeepSeek API 与 OpenAI 兼容 API；填写密钥后获取服务模型，在下拉框直接选择。
 - 增加本机模型检测：发现 Ollama、LM Studio 常用本地服务与默认模型目录，区分可用模型和需启动服务的模型。
 - 检测结果可直接选用并填入连接信息，模型名仍可手动填写；原有 Ollama 设置保持兼容。
-- API Key 仅在本次运行中保留，不写入配置文件；API 模式不会发送 Ollama 预热或卸载请求。
+- API Key 由 Windows 加密保存，重启后自动载入。API 模式不会发送 Ollama 预热或卸载请求。
 - 聊天输入框显示历史消息，桌宠右键可查看记录；按角色在本机保留最近500条，重启后仍可查看。
 - 开启 Agent 时停止随机自言自语，只回复聊天与任务消息；关闭后恢复原有主动发言。
 - 4C“30次”入口改为自定义次数，自动记住上次输入；保留10次快捷入口。
@@ -1056,7 +1061,8 @@ COLORS = dict(SIMPLE_COLORS)
 ADDABLE_ROTATION_ACTIONS = {kind: spec for kind, spec in ACTION_SPECS.items()
                            if kind not in {"skill", "ultimate", "echo"}}
 class App:
-    def __init__(self, root: Tk):
+    def __init__(self, root: Tk, cli_request=None):
+        self._cli_run_request = cli_request
         self.root = root
         try:
             self._settings_import_receipt = verify_import_receipt(USER_SETTINGS_DIR)
@@ -1117,6 +1123,7 @@ class App:
         self.story_skip_enabled = BooleanVar(value=False)
         self.four_c_location = StringVar(value="副本")
         self.skip_4c_absorb = BooleanVar(value=self._read_ui_preferences().get("skip_4c_absorb") is True)
+        self.auto_4c_revive = BooleanVar(value=self._read_ui_preferences().get("auto_4c_revive") is True)
         self.forgery_target = StringVar(value=FORGERY_ZONES[0])
         self.forgery_count = StringVar(value="1")
         self.pet_size = StringVar(value=f"{self._load_pet_size_percent()}%")
@@ -1141,6 +1148,7 @@ class App:
         self.cartethyia_agent_model = StringVar(value=agent_config.model)
         self.agent_provider = StringVar(value={"openai": "OpenAI 兼容 API", "deepseek": "DeepSeek API", "sillytavern": "SillyTavern 酒馆"}.get(agent_config.provider, "Ollama 本地"))
         self.agent_api_key = StringVar(value=agent_config.api_key)
+        self.cartethyia_agent_endpoint.trace_add('write', lambda *_: self.agent_api_key.set(""))
         self.agent_bridge_token = StringVar(value=agent_config.bridge_token)
         self.agent_discovered_choice = StringVar()
         self._discovered_models = {}
@@ -1245,8 +1253,6 @@ class App:
         self.root.after(800, self._scan_local_models)
         if "--admin-restarted" in sys.argv and is_running_as_admin():
             self._log("检测到未开启管理员模式，已通过管理员模式打开")
-        if getattr(sys, 'frozen', False) and not os.environ.get('WWBS_UPDATE_READY'):
-            self.root.after(1200, self._startup_detect_local_settings)
 
     def _on_main_window_ready(self) -> None:
         """Schedule modal startup UI only after the opaque main frame is visible."""
@@ -1256,8 +1262,58 @@ class App:
         signal_update_ready()
         self.root.after(160, self._start_desktop_pet)
         self.root.after(200, self._report_settings_import)
+        if self._schedule_cli_task():
+            return
         if not ('--admin-restarted' in sys.argv and is_running_as_admin()):
             self.root.after(300, self._show_startup_notice_once)
+        if getattr(sys, 'frozen', False) and not os.environ.get('WWBS_UPDATE_READY'):
+            self.root.after(1200, self._startup_detect_local_settings)
+
+    def _schedule_cli_task(self) -> bool:
+        request = getattr(self, '_cli_run_request', None)
+        if request is None or request.run is None:
+            return False
+        self._cli_run_request = None
+        task = self._quick_task_commands.get(request.run)
+        if task is None:
+            options = '、'.join(sorted(self._quick_task_commands))
+            self._log(f'命令行任务未知：{request.run}。可用任务：{options}。')
+            return False
+        if self.target_mode.get() != 'client':
+            self._log('命令行快捷任务需要在设置中选择 PC 客户端模式。')
+            return False
+
+        title, run_task = task
+        if request.run == 'combat_4c_custom':
+            run_task = lambda: self._start_custom_4c(ask_count=False)
+        deadline = time.monotonic() + request.run_wait
+        detected_at = None
+        self._log(f'命令行任务「{title}」已排队，等待游戏窗口。')
+
+        def poll_window():
+            nonlocal detected_at
+            if getattr(self, '_update_installing', False) or (self.worker and self.worker.is_alive()):
+                self._log(f'命令行任务「{title}」已取消：程序正在执行其他操作。')
+                return
+            try:
+                ClientWindowController(self.window_title.get()).connect()
+            except RuntimeError:
+                detected_at = None
+                if time.monotonic() >= deadline:
+                    self._log(f'命令行任务「{title}」未启动：等待游戏窗口超时。')
+                    return
+            else:
+                now = time.monotonic()
+                if detected_at is None:
+                    detected_at = now
+                if now - detected_at >= request.run_delay:
+                    self._log(f'正在启动命令行任务「{title}」。')
+                    run_task()
+                    return
+            self.root.after(250, poll_window)
+
+        self.root.after_idle(poll_window)
+        return True
 
     @staticmethod
     def _theme_pack_valid(theme_id: str, path: Path | None = None) -> bool:
@@ -1449,7 +1505,7 @@ class App:
         state = "已启用，随机发言已暂停" if config.enabled else "未启用，已恢复主动发言；不会发送聊天请求"
         self.cartethyia_agent_status.set(state)
         if announce:
-            self.status.set("桌宠 Agent 设置已保存；API Key 仅保留在本次运行中")
+            self.status.set("桌宠 Agent 设置已保存")
             self._log("桌宠 Agent 连接设置已保存。")
         return True
 
@@ -1550,12 +1606,16 @@ class App:
         threading.Thread(target=work, name="cartethyia-agent-test", daemon=True).start()
 
     def _record_pet_chat(self, speaker: str, text: str, pet_id: str | None = None) -> None:
+        pet_id = pet_id or self.pet_id
         try:
-            self.chat_history.append(pet_id or self.pet_id, speaker, text)
+            self.chat_history.append(pet_id, speaker, text)
         except OSError:
             self._log("聊天记录暂存于内存；文件写入失败，请检查程序目录权限。")
+        history = getattr(self, '_pet_chat_composer_history', None)
+        if pet_id == self.pet_id and history is not None and history.winfo_exists():
+            self._refresh_pet_chat_history(history)
 
-    def _build_pet_chat_history(self, parent, height: int = 9) -> None:
+    def _build_pet_chat_history(self, parent, height: int = 9) -> Text:
         outer, shell = self._rounded_panel(parent, color=COLORS['panel'], outer_color=parent.cget('bg'))
         outer.pack(fill=BOTH, expand=True, pady=(0, 10))
         history = Text(shell, height=height, width=44, wrap="word", relief="flat",
@@ -1566,6 +1626,12 @@ class App:
         scrollbar.pack(side=RIGHT, fill="y")
         history.tag_configure("user", justify="right", foreground=COLORS["primary"], spacing3=12)
         history.tag_configure("pet", justify="left", foreground=COLORS["text"], spacing3=12)
+        self._refresh_pet_chat_history(history)
+        return history
+
+    def _refresh_pet_chat_history(self, history: Text) -> None:
+        history.configure(state="normal")
+        history.delete("1.0", END)
         records = self.chat_history.messages(self.pet_id)
         for item in records:
             history.insert(END, f"{item['speaker']}\n{item['text']}\n\n",
@@ -1584,15 +1650,20 @@ class App:
               bg=COLORS['panel'], fg=COLORS['muted']).pack(fill=X)
         self._build_pet_chat_history(window, height=20)
 
-    def _ask_cartethyia_chat_message(self) -> str | None:
-        """Show a compact, themed composer beside the desktop pet."""
-        result: dict[str, str | None] = {"value": None}
+    def _show_pet_chat_composer(self) -> None:
+        window = getattr(self, '_pet_chat_composer', None)
+        if window is not None and window.winfo_exists():
+            window.deiconify()
+            window.lift()
+            self._pet_chat_editor.focus_set()
+            return
+
         theme = PET_AGENT_DIALOG_THEMES[self.pet_id]
-        dialog = Toplevel(self.root)
+        dialog = TkToplevel(self.root)
+        dialog.withdraw()
         dialog.title(f"和{self.pet_name}聊天")
         dialog.configure(bg=theme["background"])
         dialog.resizable(False, False)
-        dialog.transient(self.root)
         dialog.attributes("-topmost", True)
         if APP_ICON.exists():
             try:
@@ -1619,7 +1690,7 @@ class App:
 
         body = Frame(dialog, bg=theme["background"], padx=18, pady=14)
         body.pack(fill=BOTH, expand=True)
-        self._build_pet_chat_history(body)
+        self._pet_chat_composer_history = self._build_pet_chat_history(body)
         input_shell, input_border = self._rounded_panel(body, padding=6,
             color=theme['editor'], outer_color=theme['background'])
         input_shell.pack(fill=X)
@@ -1649,15 +1720,11 @@ class App:
         actions = Frame(body, bg=theme["background"])
         actions.pack(fill=X)
 
-        def close_dialog() -> None:
-            result["value"] = None
-            dialog.destroy()
-
         def submit(_event=None) -> str:
-            value = editor.get("1.0", "end-1c").strip()
-            if value:
-                result["value"] = value
-                dialog.destroy()
+            message = editor.get("1.0", "end-1c").strip()
+            if message and self._send_pet_chat_message(message):
+                editor.delete("1.0", END)
+            editor.focus_set()
             return "break"
 
         def handle_enter(event) -> str | None:
@@ -1667,9 +1734,9 @@ class App:
 
         self._ui_button(
             actions,
-            text="取消",
+            text="关闭",
             width=9,
-            command=close_dialog,
+            command=dialog.destroy,
             bg=theme["cancel"],
             fg=theme["cancel_text"],
             activebackground=theme["border"],
@@ -1689,8 +1756,15 @@ class App:
             bd=0,
         ).pack(side=RIGHT, padx=(0, 9))
 
-        dialog.protocol("WM_DELETE_WINDOW", close_dialog)
-        dialog.bind("<Escape>", lambda _event: close_dialog())
+        def on_destroy(event):
+            if event.widget is dialog:
+                self._pet_chat_composer = None
+                self._pet_chat_editor = None
+                self._pet_chat_composer_history = None
+                self._pet_chat_dialog_open = False
+
+        dialog.bind("<Destroy>", on_destroy)
+        dialog.bind("<Escape>", lambda _event: dialog.destroy())
         editor.bind("<Return>", handle_enter)
         dialog.update_idletasks()
         width = max(440, dialog.winfo_reqwidth())
@@ -1710,41 +1784,37 @@ class App:
         x = max(10, min(screen_w - width - 10, x))
         y = max(10, min(screen_h - height - 50, y))
         dialog.geometry(f"{width}x{height}{x:+d}{y:+d}")
-        dialog.grab_set()
-        editor.focus_force()
+        self._pet_chat_composer = dialog
+        self._pet_chat_editor = editor
         self._pet_chat_dialog_open = True
-        try:
-            self.root.wait_window(dialog)
-        finally:
-            self._pet_chat_dialog_open = False
-        return result["value"]
+        dialog.deiconify()
+        editor.focus_force()
 
     def _open_cartethyia_chat(self) -> None:
-        if self._agent_chat_busy:
-            self._pet_feedback("waiting", "我还在整理刚才的话，稍等我一下。", 3200)
-            return
-        if not self.cartethyia_agent_enabled.get():
-            if getattr(self, "_shouanren", None) is not None:
-                message = self._ask_cartethyia_chat_message()
-                if message and message.strip():
-                    self._reply_as_shouanren(message.strip())
-                return
+        enabled = self.cartethyia_agent_enabled.get()
+        if not enabled and getattr(self, "_shouanren", None) is None:
             self._pet_feedback("failed", "本地 Agent 还没有启用，请先到设置页完成配置。", 5200)
             return
+        already_open = getattr(self, '_pet_chat_dialog_open', False)
+        self._show_pet_chat_composer()
+        if enabled and not already_open and not self._agent_chat_busy:
+            if self._save_cartethyia_agent_settings(announce=False):
+                threading.Thread(target=self.cartethyia_agent.warmup,
+                                 name="pet-agent-warmup", daemon=True).start()
+
+    def _send_pet_chat_message(self, message: str) -> bool:
+        if self._agent_chat_busy:
+            self._pet_feedback("waiting", "我还在整理刚才的话，稍等我一下。", 3200)
+            return False
+        if not self.cartethyia_agent_enabled.get():
+            if getattr(self, "_shouanren", None) is not None:
+                self._reply_as_shouanren(message)
+                return True
+            self._pet_feedback("failed", "本地 Agent 还没有启用，请先到设置页完成配置。", 5200)
+            return False
         if not self._save_cartethyia_agent_settings(announce=False):
-            return
-        # Start loading the model while the user is composing the message.  The
-        # request is best-effort and the normal chat request still reports any
-        # connection error.  Ollama releases an unused warm model after 60s.
-        threading.Thread(
-            target=self.cartethyia_agent.warmup,
-            name="pet-agent-warmup",
-            daemon=True,
-        ).start()
-        message = self._ask_cartethyia_chat_message()
-        if message is None or not message.strip():
-            return
-        message = message.strip()
+            self._pet_feedback("failed", self.cartethyia_agent_status.get(), 5200)
+            return False
         self._pending_chat_pet = (self.pet_id, self.pet_name)
         if getattr(self, "_shouanren", None) is not None:
             self._pending_shouanren_message = message
@@ -1762,201 +1832,7 @@ class App:
             self.root.after(0, lambda: self._finish_cartethyia_pet_chat(reply, None))
 
         threading.Thread(target=pet_chat_work, name="cartethyia-pet-chat", daemon=True).start()
-        return
-
-        if self._agent_chat_window is not None and self._agent_chat_window.winfo_exists():
-            self._agent_chat_window.deiconify()
-            self._agent_chat_window.lift()
-            if self._agent_chat_entry is not None:
-                self._agent_chat_entry.focus_set()
-            return
-        window = Toplevel(self.root)
-        window.title("与卡提希娅聊天 · 本地 Agent 试用")
-        window.geometry("680x600")
-        window.minsize(560, 460)
-        window.transient(self.root)
-        if APP_ICON.exists():
-            try:
-                window.iconbitmap(str(APP_ICON))
-            except Exception:
-                pass
-        chat_background = COLORS["app_bg"]
-        shell = Frame(window, bg=chat_background)
-        shell.pack(fill=BOTH, expand=True)
-        header = Frame(shell, padx=16, pady=12, bg=COLORS["panel"], highlightthickness=1, highlightbackground=COLORS["line_soft"])
-        header.pack(fill=X)
-        Label(
-            header,
-            text="卡提希娅 · 本地 Agent",
-            font=(FONT_FAMILY, 13, "bold"),
-            bg=COLORS["panel"],
-            fg=COLORS["text"],
-        ).pack(anchor="w")
-        Label(
-            header,
-            text="普通聊天由本地模型生成；明确的一键日常等命令只会调用安全白名单。",
-            bg=COLORS["panel"],
-            fg=COLORS["muted"],
-        ).pack(anchor="w", pady=(2, 0))
-
-        history_shell = Frame(shell, bg=chat_background)
-        history_shell.pack(fill=BOTH, expand=True)
-        history_canvas = Canvas(history_shell, bg=chat_background, highlightthickness=0, bd=0)
-        history_scrollbar = self._thin_scrollbar(history_shell, orient="vertical", command=history_canvas.yview)
-        history_canvas.configure(yscrollcommand=history_scrollbar.set)
-        history_canvas.pack(side=LEFT, fill=BOTH, expand=True)
-        history_scrollbar.pack(side=RIGHT, fill="y")
-        history = Frame(history_canvas, bg=chat_background, padx=14, pady=12)
-        history_window = history_canvas.create_window((0, 0), window=history, anchor="nw")
-
-        def resize_history(_event=None) -> None:
-            history_canvas.itemconfigure(history_window, width=history_canvas.winfo_width())
-            history_canvas.configure(scrollregion=history_canvas.bbox("all"))
-
-        def scroll_history(event) -> str:
-            history_canvas.yview_scroll(int(-event.delta / 120), "units")
-            return "break"
-
-        history.bind("<Configure>", resize_history)
-        history_canvas.bind("<Configure>", resize_history)
-        history_canvas.bind("<MouseWheel>", scroll_history)
-        history.bind("<MouseWheel>", scroll_history)
-
-        input_row = Frame(shell, padx=12, pady=11, bg=COLORS["panel"], highlightthickness=1, highlightbackground=COLORS["line_soft"])
-        input_row.pack(fill=X)
-        entry = self._rounded_entry(input_row, font=(FONT_FAMILY, 11), relief="flat", bd=0)
-        entry.pack(side=LEFT, fill=X, expand=True, ipady=8, padx=(2, 10))
-        send = self._ui_button(
-            input_row,
-            text="发送",
-            width=9,
-            command=self._send_cartethyia_chat,
-            bg=COLORS["primary"],
-            fg="white",
-            activebackground=COLORS["primary_hover"],
-            activeforeground="white",
-            relief="flat",
-            bd=0,
-        )
-        send.pack(side=LEFT, ipady=5)
-        self._agent_chat_window = window
-        self._agent_chat_canvas = history_canvas
-        self._agent_chat_text = history
-        self._agent_chat_entry = entry
-        self._agent_chat_send_button = send
-        self._append_cartethyia_chat("卡提希娅", "义人，你来啦。想聊点什么，还是准备开始新的冒险？")
-        if not self.cartethyia_agent_enabled.get():
-            self._append_cartethyia_chat("系统", "本地 Agent 尚未启用。请先到设置页填写服务地址和模型名称。")
-        entry.bind("<Return>", lambda _event: self._send_cartethyia_chat())
-        entry.focus_set()
-
-        def on_destroy(event) -> None:
-            if event.widget is window:
-                self._agent_chat_window = None
-                self._agent_chat_canvas = None
-                self._agent_chat_text = None
-                self._agent_chat_entry = None
-                self._agent_chat_send_button = None
-
-        window.bind("<Destroy>", on_destroy)
-
-    def _append_cartethyia_chat(self, speaker: str, text: str) -> None:
-        widget = self._agent_chat_text
-        if widget is None or not widget.winfo_exists():
-            return
-        if speaker == "系统":
-            Label(
-                widget,
-                text=text,
-                font=(FONT_FAMILY, 9),
-                fg=COLORS["muted"],
-                bg=COLORS["panel_alt"],
-                padx=9,
-                pady=4,
-                wraplength=470,
-                justify=LEFT,
-            ).pack(pady=7)
-        else:
-            is_user = speaker == "你"
-            row = Frame(widget, bg=COLORS["app_bg"])
-            row.pack(fill=X, pady=6)
-            side = RIGHT if is_user else LEFT
-            message_column = Frame(row, bg=COLORS["app_bg"])
-            message_column.pack(side=side, anchor="e" if is_user else "w")
-            Label(
-                message_column,
-                text=speaker,
-                font=(FONT_FAMILY, 8),
-                fg=COLORS["muted"],
-                bg=COLORS["app_bg"],
-            ).pack(anchor="e" if is_user else "w", padx=3, pady=(0, 2))
-            bubble = Label(
-                message_column,
-                text=text,
-                font=(FONT_FAMILY, 10),
-                fg=COLORS["text"],
-                bg=COLORS["panel_alt"] if is_user else COLORS["panel"],
-                padx=12,
-                pady=8,
-                wraplength=390,
-                justify=LEFT,
-                relief="flat",
-                bd=0,
-            )
-            bubble.pack(anchor="e" if is_user else "w")
-            canvas = self._agent_chat_canvas
-            if canvas is not None:
-                row.bind("<MouseWheel>", lambda event, target=canvas: (target.yview_scroll(int(-event.delta / 120), "units"), "break")[1])
-                bubble.bind("<MouseWheel>", lambda event, target=canvas: (target.yview_scroll(int(-event.delta / 120), "units"), "break")[1])
-        widget.update_idletasks()
-        canvas = self._agent_chat_canvas
-        if canvas is not None and canvas.winfo_exists():
-            canvas.configure(scrollregion=canvas.bbox("all"))
-            canvas.yview_moveto(1.0)
-
-    def _send_cartethyia_chat(self) -> None:
-        if self._agent_chat_busy or self._agent_chat_entry is None:
-            return
-        message = self._agent_chat_entry.get().strip()
-        if not message:
-            return
-        if not self.cartethyia_agent_enabled.get():
-            self._append_cartethyia_chat("系统", "本地 Agent 尚未启用，请先在设置页完成配置。")
-            return
-        if not self._save_cartethyia_agent_settings(announce=False):
-            self._append_cartethyia_chat("系统", self.cartethyia_agent_status.get())
-            return
-        self._agent_chat_entry.delete(0, END)
-        self._append_cartethyia_chat("你", message)
-        self._agent_chat_busy = True
-        if self._agent_chat_send_button is not None:
-            self._agent_chat_send_button.configure(state="disabled")
-
-        def work() -> None:
-            try:
-                reply = self.cartethyia_agent.respond(message)
-            except Exception as exc:
-                error_text = str(exc)
-                self.root.after(0, lambda text=error_text: self._finish_cartethyia_chat(None, text))
-                return
-            self.root.after(0, lambda: self._finish_cartethyia_chat(reply, None))
-
-        threading.Thread(target=work, name="cartethyia-agent-chat", daemon=True).start()
-
-    def _finish_cartethyia_chat(self, reply: AgentReply | None, error: str | None) -> None:
-        self._agent_chat_busy = False
-        if self._agent_chat_send_button is not None and self._agent_chat_send_button.winfo_exists():
-            self._agent_chat_send_button.configure(state="normal")
-        if error is not None:
-            self._append_cartethyia_chat("系统", error)
-            return
-        if reply is None:
-            return
-        display_text = self._agent_reply_with_action(reply)
-        self._append_cartethyia_chat(self.pet_name, display_text)
-        self._pet_feedback("waving", display_text, 5200)
-        if reply.tool is not None:
-            self._execute_cartethyia_agent_tool(reply.tool)
+        return True
 
     @staticmethod
     def _agent_reply_with_action(reply: AgentReply) -> str:
@@ -2098,7 +1974,7 @@ class App:
             self.weekly_test_mode.set(self._load_app_flag("weekly_test_mode"))
             messagebox.showerror("保存失败", "无法保存周常测试模式，请检查程序目录权限。", parent=self.root)
 
-    def _start_custom_4c(self) -> None:
+    def _start_custom_4c(self, *, ask_count: bool = True) -> None:
         try:
             settings = json.loads(APP_SETTINGS_CONFIG.read_text(encoding="utf-8"))
             if not isinstance(settings, dict):
@@ -2108,15 +1984,17 @@ class App:
         saved_count = settings.get("four_c_count", 30)
         if type(saved_count) is not int or not 1 <= saved_count <= 9999:
             saved_count = 30
-        count = self._ask_4c_count(saved_count)
-        if count is None:
-            return
-        settings["four_c_count"] = count
-        try:
-            APP_SETTINGS_CONFIG.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
-        except OSError:
-            messagebox.showerror("保存失败", "无法记住刷取次数，请检查程序目录权限。", parent=self.root)
-            return
+        count = saved_count
+        if ask_count:
+            count = self._ask_4c_count(saved_count)
+            if count is None:
+                return
+            settings["four_c_count"] = count
+            try:
+                APP_SETTINGS_CONFIG.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
+            except OSError:
+                messagebox.showerror("保存失败", "无法记住刷取次数，请检查程序目录权限。", parent=self.root)
+                return
         self._start_named_task_real("4C刷取", count, overworld=self.four_c_location.get() == "大世界")
 
     def _ask_4c_count(self, initial: int) -> int | None:
@@ -2273,13 +2151,16 @@ class App:
         self.header = Frame(self.root, padx=24, pady=12, bg=COLORS["app_bg"])
         self.header.pack(side=TOP, fill=X)
         Label(self.header, text="wwbs", font=(FONT_FAMILY, 22, "bold"), fg=COLORS["text"], bg=COLORS["app_bg"]).pack(side=LEFT)
+        Label(self.header, text=FREE_NOTICE, font=(FONT_FAMILY, 9), fg=COLORS["text"],
+              bg=COLORS["app_bg"]).pack(side=LEFT, padx=(10, 8))
         self._appearance_button = self._ui_button(
             self.header, text=self._appearance_button_text(), command=self._toggle_appearance, width=10)
         self._appearance_button.pack(side=RIGHT)
         self._rounded_button(self.header, "检查更新", self._check_for_updates, width=92).pack(side=RIGHT, padx=(0, 8))
         self._rounded_button(self.header, "关于", self._show_about, width=66).pack(side=RIGHT, padx=(0, 8))
         self._rounded_button(self.header, "更新公告", self._show_update_history, width=92).pack(side=RIGHT, padx=(0, 14))
-        Label(self.header, textvariable=self.status, font=(FONT_FAMILY, 10), fg=COLORS["muted"], bg=COLORS["app_bg"]).pack(side=RIGHT)
+        Label(self.header, textvariable=self.status, font=(FONT_FAMILY, 10), fg=COLORS["muted"],
+              bg=COLORS["app_bg"], width=1, anchor="e").pack(side=RIGHT, fill=X, expand=True)
 
         nav = Frame(self.root, padx=24, bg=COLORS["app_bg"])
         nav.pack(side=TOP, fill=X, pady=(0, 8))
@@ -2933,6 +2814,12 @@ class App:
         except OSError as exc:
             self._log(f"保存「不吸收声骸」设置失败：{exc}")
 
+    def _save_4c_revive_preference(self) -> None:
+        try:
+            self._save_ui_preferences(auto_4c_revive=self.auto_4c_revive.get())
+        except OSError as exc:
+            self._log(f"保存「自动复苏」设置失败：{exc}")
+
     def _repack_start_action_cards(self) -> None:
         for card in self._start_action_cards.values():
             card.pack_forget()
@@ -3549,17 +3436,18 @@ class App:
             self._start_daily_routine, "daily", with_zone=True,
         )
         absorb_control = ("不吸收声骸", self.skip_4c_absorb, None, self._save_4c_absorb_preference)
+        revive_control = ("自动复苏", self.auto_4c_revive, None, self._save_4c_revive_preference)
         self._make_start_action_card(action_list, "combat_4c_custom", "副本／大世界刷4C声骸",
                                      "进入首领战斗后启动，运行前填写次数", self._start_custom_4c, "combat_4c",
                                      controls=(("场景", self.four_c_location, ("副本", "大世界"), lambda *_: None),
-                                               absorb_control))
+                                               absorb_control, revive_control))
         self._make_start_action_card(
             action_list, "boss_challenge", "战歌重奏自动刷取", "自动进本并使用4C战斗轴",
             self._start_boss_challenge, "boss_challenge", controls=(
                 ("关卡", self.boss_challenge_target, tuple(BOSS_AVATARS), self._save_boss_challenge_settings),
                 ("等级", self.boss_challenge_level, BossChallengeEntrance.LEVELS, self._save_boss_challenge_settings),
                 ("次数", self.boss_challenge_count, None, self._save_boss_challenge_settings),
-                absorb_control,
+                absorb_control, revive_control,
             ),
         )
         self._make_start_action_card(action_list, "tower", "自动战斗", "可用于深塔挑战，大世界，海墟，聚落",
@@ -3795,6 +3683,17 @@ class App:
         return next(preset for preset in self.rotation_store["presets"]
                     if preset["id"] == self._rotation_editing_id)
 
+    def _rotation_refresh_binding_status(self) -> None:
+        status = getattr(self, "_rotation_binding_status", None)
+        if status is None:
+            return
+        assigned = [title for mode, title in COMBAT_MODES.items()
+                    if self.rotation_store["modes"][mode] == self._rotation_editing_id]
+        if assigned:
+            status.set("当前编辑的预设用于 " + "、".join(assigned))
+        else:
+            status.set("当前编辑的预设尚未分配给任务，可在下方选择。")
+
     def _rotation_edit_status(self, message: str) -> str:
         worker = getattr(self, 'worker', None)
         if worker is not None and worker.is_alive():
@@ -3967,6 +3866,14 @@ class App:
         name_entry = self._rounded_entry(row, textvariable=name, width=14)
         name_entry.pack(side=LEFT, fill=X, expand=True, padx=8)
         name_entry.configure(validate='key', validatecommand=(dialog.register(lambda value: len(value) <= 10), '%P'))
+        author = StringVar()
+        author_row = Frame(body, bg=COLORS['panel'])
+        author_row.pack(fill=X, pady=(6, 0))
+        Label(author_row, text='作者名称（选填）', bg=COLORS['panel']).pack(side=LEFT)
+        author_entry = self._rounded_entry(author_row, textvariable=author, width=14)
+        author_entry.pack(side=LEFT, fill=X, expand=True, padx=8)
+        author_entry.configure(validate='key', validatecommand=(
+            dialog.register(lambda value: len(value) <= MAX_AUTHOR_LENGTH), '%P'))
         preview = Frame(body, bg=COLORS["panel"])
         preview.pack(fill=X)
         def refresh_preview(*_args):
@@ -4015,11 +3922,27 @@ class App:
             seed = current()
             if seed is None:
                 return
-            if not messagebox.askyesno('上传种子', f'上传【{state["name"]}】后，其他人可以按名称搜索和下载。\n只分享战斗轴参数，是否上传？',
-                                       parent=dialog, default='no'):
+            try:
+                signature = normalize_author(author.get())
+            except ValueError as exc:
+                status.set(str(exc))
                 return
-            self._seed_library_job(dialog, status, lambda: upload_seed(seed),
-                lambda result: status.set('已上传；同名同轴已存在。' if result.get('duplicate') else '上传成功，其他人可以搜索此名称。'))
+            public_author = f'\n公开署名为「{signature}」。' if signature else ''
+            if not messagebox.askyesno(
+                '上传种子', f'上传【{state["name"]}】后，其他人可以按名称搜索和下载。{public_author}\n是否上传？',
+                parent=dialog, default='no',
+            ):
+                return
+
+            def uploaded(result):
+                if result.get('duplicate'):
+                    existing = result['item'].get('author')
+                    hint = f'，已有作者为「{existing}」' if existing else '，原条目未署名'
+                    status.set(f'同名同轴已存在{hint}。')
+                else:
+                    status.set('上传成功，其他人可以搜索此名称。')
+
+            self._seed_library_job(dialog, status, lambda: upload_seed(seed, author=signature), uploaded)
         self._ui_button(footer, text="关闭", command=dialog.destroy).pack(side=RIGHT)
         self._ui_button(footer, text="复制种子", command=copy, style="Primary.TButton").pack(side=RIGHT, padx=8)
         self._ui_button(footer, text='生成种子', command=generate).pack(side=RIGHT, padx=8)
@@ -4095,7 +4018,9 @@ class App:
                     uploaded = uploaded.astimezone().strftime('%Y-%m-%d %H:%M')
                 except (ValueError, TypeError, AttributeError):
                     uploaded = '时间未知'
-                details = Label(info, text=f'{item.get("modules", "?")} 个模块  ·  上传于 {uploaded}',
+                author = item.get('author')
+                signature = f'作者：{author}  ·  ' if isinstance(author, str) and author else ''
+                details = Label(info, text=f'{signature}{item.get("modules", "?")} 个模块  ·  上传于 {uploaded}',
                                 bg=COLORS['panel'], fg=COLORS['muted'], anchor='w', justify=LEFT)
                 details.pack(fill=X, pady=(6, 0))
                 details.bind('<Configure>', lambda event, label=details: label.configure(wraplength=max(80, event.width-4)))
@@ -4309,6 +4234,7 @@ class App:
     def _rotation_refresh_modes(self) -> None:
         if not hasattr(self, "rotation_modes_parent"):
             return
+        self._rotation_refresh_binding_status()
         for child in self.rotation_modes_parent.winfo_children():
             child.destroy()
         self.rotation_mode_choices = {}
@@ -4376,7 +4302,9 @@ class App:
     def _rotation_edit(self, module_id: str) -> None:
         if not self._rotation_save():
             return
-        item = next(m for m in self._rotation_current_preset()["modules"] if m["id"] == module_id)
+        preset = self._rotation_current_preset()
+        preset_id = preset["id"]
+        item = next(m for m in preset["modules"] if m["id"] == module_id)
         dialog = Toplevel(self.root)
         dialog.title("修改模块 · " + ACTION_SPECS[item["kind"]][0])
         dialog.transient(self.root)
@@ -4407,23 +4335,18 @@ class App:
 
         def apply():
             try:
-                for number in SLOT_NAMES:
-                    self._rotation_commit_time(number)
-                proposal = json.loads(json.dumps(self.rotation_store, ensure_ascii=False))
-                target = next((m for p in proposal["presets"] for m in p["modules"] if m["id"] == module_id), None)
-                if target is None:
-                    raise ValueError("该模块已经被移除，请关闭后重新选择。")
-                target.update(value=1 if kind in {"skill", "ultimate", "echo"} else float(value.get()), interval=float(interval.get()),
-                              slot=next(n for n, name in SLOT_NAMES.items() if name == slot.get()))
-                checked = validate_store(proposal)
-                save_store(COMBAT_PRESETS_CONFIG, checked)
+                self._rotation_save_module_edit(
+                    preset_id, module_id,
+                    value=1 if kind in {"skill", "ultimate", "echo"} else float(value.get()),
+                    interval=float(interval.get()),
+                    slot=next(n for n, name in SLOT_NAMES.items() if name == slot.get()),
+                )
             except (ValueError, OSError) as exc:
                 messagebox.showerror("参数不可用", str(exc), parent=dialog)
                 return
-            self.rotation_store = checked
             dialog.destroy()
             self._rotation_rebuild_cards()
-            self.rotation_status.set("模块已保存。")
+            self.rotation_status.set(self._rotation_edit_status(f"已保存「{preset['name']}」的模块。"))
 
         footer = Frame(body, bg=COLORS["panel"])
         footer.pack(fill=X)
@@ -4435,8 +4358,29 @@ class App:
         dialog.minsize(width, height)
         dialog.geometry(f"{width}x{height}{self.root.winfo_rootx()+60:+d}{self.root.winfo_rooty()+60:+d}")
         dialog.bind("<Escape>", lambda _event: dialog.destroy())
+        dialog.update_idletasks()
+        dialog.grab_set()
+
+    def _rotation_save_module_edit(self, preset_id: str, module_id: str, **changes) -> None:
+        if getattr(self, '_settings_import_committed', False):
+            raise ValueError("设置已导入，请重启后继续编辑。")
+        proposal = copy.deepcopy(self.rotation_store)
+        preset = next((p for p in proposal["presets"] if p["id"] == preset_id), None)
+        if preset is None:
+            raise ValueError("预设已被删除，请关闭后重新选择。")
+        item = next((m for m in preset["modules"] if m["id"] == module_id), None)
+        if item is None:
+            raise ValueError("该模块已经被移除，请关闭后重新选择。")
+        item.update(changes)
+        if preset_id == self._rotation_editing_id:
+            preset["slot_times"] = {str(slot): float(variable.get())
+                                    for slot, variable in self._rotation_time_fields.items()}
+        checked = validate_store(proposal)
+        save_store(COMBAT_PRESETS_CONFIG, checked)
+        self.rotation_store = checked
 
     def _rotation_rebuild_cards(self) -> None:
+        self._rotation_refresh_binding_status()
         for column in self._rotation_columns.values():
             for child in column["list"].winfo_children():
                 child.destroy()
@@ -5020,6 +4964,9 @@ class App:
         self._reserve_row_controls(toolbar, self.rotation_picker_parent)
         modes_shell, modes_body = self._rounded_panel(self.rotation_tab, padding=10)
         modes_shell.pack(fill=X, pady=(0, 8))
+        self._rotation_binding_status = StringVar()
+        Label(modes_body, textvariable=self._rotation_binding_status, bg=COLORS["panel_alt"],
+              fg=COLORS["text"], anchor="w").pack(fill=X, pady=(0, 6))
         self.rotation_modes_parent = Frame(modes_body, bg=COLORS["panel_alt"])
         self.rotation_modes_parent.pack(fill=X)
         self._rotation_refresh_modes()
@@ -5325,7 +5272,7 @@ class App:
         key_row.pack(fill=X, pady=3)
         Label(key_row, text="API Key", width=12, anchor="w", bg=COLORS["panel_alt"]).pack(side=LEFT)
         self._rounded_entry(key_row, textvariable=self.agent_api_key, show="*", width=42).pack(side=LEFT, fill=X, expand=True)
-        Label(agent_box, text="可留空；仅本次运行有效，重启后需重新填写", fg=COLORS["muted"], bg=COLORS["panel_alt"]).pack(anchor="w")
+        Label(agent_box, text="可留空。保存设置后由 Windows 加密保存，清空并保存可删除。", fg=COLORS["muted"], bg=COLORS["panel_alt"]).pack(anchor="w")
         bridge_row = Frame(agent_box, bg=COLORS["panel_alt"])
         bridge_row.pack(fill=X, pady=3)
         Label(bridge_row, text="酒馆桥接密钥", width=12, anchor="w", bg=COLORS["panel_alt"]).pack(side=LEFT)
@@ -5947,17 +5894,17 @@ class App:
                         health_ratio = TaskRunner._boss_health_ratio(preview)
                         name_ratio = TaskRunner._boss_name_ratio(preview)
                         bar_track_score = TaskRunner._boss_bar_track_score(preview)
-                        if name_ratio >= 0.015 or bar_track_score >= 0.18:
+                        if bar_track_score >= 0.18:
                             findings.append(
                                 (
                                     "ok",
-                                    f"已识别到4C首领名字或完整血条轨道：名字 {name_ratio:.3f}，"
+                                    f"已识别到4C首领血条轨道：名字 {name_ratio:.3f}，"
                                     f"轨道 {bar_track_score:.3f}，血量色彩 {health_ratio:.3f}。",
                                 )
                             )
                         else:
                             findings.append(
-                                ("warning", "当前截图未显示首领名字与血条，可能处于大招或镜头动画；单张截图不能判断战斗结束。")
+                                ("warning", "当前截图未识别到首领血条轨道，可能处于大招或镜头动画；单张截图不能判断战斗结束。")
                             )
                     elif self._task_with_action(diagnostic_tasks, "forgery_challenge") is not None:
                         from tasks.guide_challenges import forgery_category
@@ -7699,12 +7646,17 @@ class App:
                 order = [n for n in selected['slot_order'] if any(m['slot'] == n for m in selected['modules'])]
                 route = ' → '.join(f"{SLOT_NAMES[n]} {selected['slot_times'][str(n)]:g}秒" for n in order)
                 self._log(f"本次{COMBAT_MODES[mode]}战斗轴：{selected['name']}，运行顺序：{route}（启动时快照）。")
+                if selected["id"] != self._rotation_editing_id:
+                    editing = self._rotation_current_preset()["name"]
+                    self._log(f"当前编辑「{editing}」，{COMBAT_MODES[mode]}仍分配给「{selected['name']}」。"
+                              "可在战斗排轴页修改任务分配。")
         tasks = [replace(task, template_group=self._task_template_group(task)) for task in tasks]
         self._last_started_tasks = copy.deepcopy(tasks)
         self._last_job_options = {'max_cycles': self.max_cycles,
             'dry_run': self.dry_run.get(),
             'daily_zone': self.daily_zone.get() if hasattr(self, 'daily_zone') else '',
             'skip_4c_absorb': self.skip_4c_absorb.get() if hasattr(self, 'skip_4c_absorb') else False,
+            'auto_4c_revive': self.auto_4c_revive.get() if hasattr(self, 'auto_4c_revive') else False,
             'boss_challenge': copy.deepcopy(getattr(self, '_boss_challenge_run', {}))}
         self._last_task_started_at = time.monotonic()
         self._manual_stop_requested = False
@@ -7773,6 +7725,7 @@ class App:
                 daily_orb_confidence=orb_confidence(self.daily_orb_confidence.get()),
                 weekly_test_mode=self.weekly_test_mode.get(),
                 skip_4c_absorb=getattr(self, '_last_job_options', {}).get('skip_4c_absorb', False),
+                auto_4c_revive=getattr(self, '_last_job_options', {}).get('auto_4c_revive', False),
                 boss_challenge=(BossChallengeEntrance(**self._boss_challenge_run)
                                 if any(task.name == "战歌重奏自动刷取" for task in tasks) else None),
                 rotation_presets={mode: active_modules(rotation_snapshot, mode) for mode in COMBAT_MODES},
@@ -8226,7 +8179,23 @@ def ensure_default_config() -> None:
     ConfigStore(DEFAULT_CONFIG).save(sample)
 
 
+def _parse_cli_args(argv):
+    def seconds(value):
+        number = float(value)
+        if not math.isfinite(number) or number < 0:
+            raise argparse.ArgumentTypeError('请输入非负秒数')
+        return number
+
+    parser = argparse.ArgumentParser(description='从命令行启动 WWBS 快捷任务。')
+    parser.add_argument('--run', metavar='TASK')
+    parser.add_argument('--run-wait', type=seconds, default=240, metavar='SECONDS')
+    parser.add_argument('--run-delay', type=seconds, default=0, metavar='SECONDS')
+    parser.add_argument('--admin-restarted', action='store_true', help=argparse.SUPPRESS)
+    return parser.parse_args(argv)
+
+
 def main() -> None:
+    cli_request = _parse_cli_args(sys.argv[1:])
     if getattr(sys, 'frozen', False):
         bootstrap_own_settings(USER_SETTINGS_DIR, APP_DIR)
         sys.modules['aemeath_persona'].STATE_FILE = USER_SETTINGS_DIR/'aemeath-language-state.json'
@@ -8237,7 +8206,7 @@ def main() -> None:
         pass
     root = Tk()
     root.withdraw()
-    ui = App(root)
+    ui = App(root, cli_request=cli_request)
     show_ready_main_window(root, ui._on_main_window_ready, ui._refresh_after_restore)
     root.mainloop()
 

@@ -243,6 +243,32 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(clock.next_action(16.1)['kind'], 'skill')
         self.assertEqual(clock.next_action(16.2)['kind'], 'ultimate')
 
+    def test_counted_attacks_default_to_five_and_wait_between_clicks(self):
+        module = new_module("attack_count")
+        self.assertEqual(module["value"], 5)
+        module["value"] = 15
+        skill = new_module("skill")
+        clock = RotationClock([module, skill], 0, attack_interval=0, slot_times={"1": 8.5})
+        clock.next_action(0)
+        actions = [(tick/100, action["kind"])
+                   for tick in range(1, 401)
+                   if (action := clock.next_action(tick/100))]
+        clicks = [when for when, kind in actions if kind == "left_click"]
+        self.assertEqual(len(clicks), 15)
+        for left, right in zip(clicks, clicks[1:]):
+            self.assertAlmostEqual(right - left, .2)
+        skill_time = next(when for when, kind in actions if kind == "skill")
+        self.assertAlmostEqual(skill_time - clicks[-1], .2)
+
+    def test_counted_attack_finishes_batch_at_visit_boundary(self):
+        attack, next_slot = new_module("attack_count"), new_module("skill", 2)
+        clock = RotationClock([attack, next_slot], 0, attack_interval=0, slot_times={"1": .2})
+        clock.next_action(0)
+        actions = [action for tick in range(1, 110)
+                   if (action := clock.next_action(tick/100))]
+        self.assertEqual([item["kind"] for item in actions[:6]], ["left_click"] * 5 + ["select_slot"])
+        self.assertEqual(actions[5]["module"]["slot"], 2)
+
     def test_fixed_click_count_then_idle_heavy(self):
         attack, idle = new_module('attack_count'), new_module('idle_attack')
         attack['value'], idle['value'] = 2, 2
@@ -278,8 +304,8 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(clock.next_action(.5)['kind'], 'left_click')
         self.assertIsNone(clock.next_action(.7))
 
-    def test_station_deadline_truncates_wait_and_attack_module(self):
-        for kind in ('wait', 'attack_count', 'attack_seconds', 'heavy_count'):
+    def test_station_deadline_truncates_wait_timed_attack_and_heavy_attack(self):
+        for kind in ('wait', 'attack_seconds', 'heavy_count'):
             item = new_module(kind)
             item['value'] = 20
             clock = self.clock([item, new_module('skill', 2)], 1)
@@ -997,13 +1023,12 @@ class RotationTests(unittest.TestCase):
         with patch.object(app.time, 'monotonic', return_value=.1):
             runner._run_rotation_action(action, clock, 'E', 'R', threading.Event(), threading.Lock())
         runner._sleep_interruptible.assert_not_called()
-        self.assertIsNone(clock.next_action(.2))
-        with patch.object(app.time, 'monotonic', return_value=.41):
-            action = clock.next_action(.41)
+        with patch.object(app.time, 'monotonic', return_value=.2):
+            action = clock.next_action(.2)
             self.assertEqual(action['kind'], 'wait')
             runner._run_rotation_action(action, clock, 'E', 'R', threading.Event(), threading.Lock())
-        self.assertIsNone(clock.next_action(1.4))
-        self.assertEqual(clock.next_action(1.52)['kind'], 'left_click')
+        self.assertIsNone(clock.next_action(1.25))
+        self.assertEqual(clock.next_action(1.31)['kind'], 'left_click')
 
     def test_skill_to_ultimate_has_default_gap_without_a_wait_card(self):
         skill, ultimate = new_module('skill', 1), new_module('ultimate', 1)

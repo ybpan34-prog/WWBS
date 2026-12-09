@@ -32,12 +32,31 @@ class SeedLibraryClientTests(unittest.TestCase):
         self.assertEqual(decode_seed(original)['seed_name'], 'A轴')
 
     def test_upload_sends_seed_only_without_local_configuration(self):
-        seed=export_seed(default_store()['presets'][0])
+        seed=export_seed(default_store()['presets'][0], seed_name='默认战斗轴')
         opened=Mock(return_value=response({'item':{'id':'a'*24,'name':'默认战斗轴'}}))
         upload_seed(seed,opener=opened)
         body=json.loads(opened.call_args.args[0].data)
         self.assertEqual(body,{'seed':seed})
         self.assertEqual(opened.call_args.args[0].method,'POST')
+
+    def test_upload_publishes_only_the_optional_author_and_seed(self):
+        seed = export_seed(default_store()['presets'][0], seed_name='默认战斗轴')
+        opened = Mock(side_effect=[
+            response({'authorNames': True}),
+            response({'item': {'id': 'a'*24, 'name': '默认战斗轴', 'author': '测试作者'}}),
+        ])
+        upload_seed(seed, author='  测试作者  ', opener=opened)
+        self.assertIn('health=1', opened.call_args_list[0].args[0].full_url)
+        self.assertEqual(json.loads(opened.call_args_list[1].args[0].data),
+                         {'seed': seed, 'author': '测试作者'})
+
+    def test_authored_seed_is_not_uploaded_if_service_cannot_keep_the_author(self):
+        seed = export_seed(default_store()['presets'][0], seed_name='默认战斗轴')
+        opened = Mock(return_value=response({'ok': True}))
+        with self.assertRaisesRegex(RuntimeError, '尚未上传'):
+            upload_seed(seed, author='测试作者', opener=opened)
+        opened.assert_called_once()
+        self.assertEqual(opened.call_args.args[0].method, 'GET')
 
     def test_search_names_are_encoded_and_search_limit_enforced(self):
         opened=Mock(return_value=response({'items':[{'id':'a'*24,'name':'测试&名称'}],'truncated':False}))
@@ -49,7 +68,7 @@ class SeedLibraryClientTests(unittest.TestCase):
             search_seeds('一'*11,opener=opened)
 
     def test_download_requires_correct_id_valid_seed_and_same_name(self):
-        seed=export_seed(default_store()['presets'][0])
+        seed=export_seed(default_store()['presets'][0], seed_name='默认战斗轴')
         opened=Mock(return_value=response({'item':{'id':'a'*24,'name':'默认战斗轴','seed':seed}}))
         self.assertEqual(download_seed('a'*24,opener=opened),seed)
         for item in ({'id':'b'*24,'name':'默认战斗轴','seed':seed},

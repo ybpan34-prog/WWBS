@@ -12,7 +12,7 @@ import time
 
 ACTION_SPECS = {
     "idle_attack": ("空闲时持续普攻", "其他模块结束后普攻，每 N 下穿插重击", 1, 100),
-    "attack_count": ("普攻 N 次", "按节奏点击左键 N 次", 1, 100),
+    "attack_count": ("普攻 N 次", "每隔约 0.2 秒点击一次左键，共 N 次", 1, 100),
     "jump_attack": ("跳跃普攻", "跳跃后普攻 N 次", 1, 20),
     "jump": ("跳跃（空格）", "按一次空格跳跃", 1, 1),
     "dodge": ("闪避（右键）", "按排轴顺序点击一次鼠标右键", 1, 1),
@@ -35,7 +35,7 @@ ACTION_SPECS = {
 }
 
 DEFAULT_VALUES = {
-    "idle_attack": (20, 0), "attack_count": (15, 0), "jump_attack": (3, 0), "jump": (1, 0),
+    "idle_attack": (20, 0), "attack_count": (5, 0), "jump_attack": (3, 0), "jump": (1, 0),
     "attack_seconds": (3, 0), "heavy_count": (1, 0), "heavy_seconds": (1, 0),
     "skill": (1, 5), "skill_hold": (1, 0), "ultimate": (1, 15), "echo": (1, 20),
     "approach": (0.09, 0.75), "wait": (1, 0),
@@ -302,9 +302,10 @@ class RotationClock:
     """Ordered visits with recurring timed casts; idle never overlaps actions."""
 
     MODULE_GAP = .3
+    COUNTED_ATTACK_INTERVAL = .20
 
     def __init__(self, modules, started, attack_interval=0.15, slot_times=None, background_idle=False,
-                 slot_order=None, *, module_windup=0.):
+                 slot_order=None, *, module_windup=0., ordered_pass_deadline=None):
         self.modules = deepcopy(modules)
         if not modules:
             raise ValueError("战斗轴不能为空")
@@ -335,6 +336,7 @@ class RotationClock:
         self.module_ready_at = started
         self.in_ordered_pass = True
         self.module_windup = module_windup
+        self.ordered_pass_deadline = ordered_pass_deadline
         self.module_gap = 0. if module_windup else self.MODULE_GAP
         self._pending_windup = None
         self._skip_next_windup = False
@@ -373,7 +375,7 @@ class RotationClock:
         self.cast_ready_at = min(self.visit_deadline, now+max(0, delay))
 
     def finish_module_action(self, item, now):
-        if item["kind"] in {"idle_attack", "echo_count"}:
+        if item["kind"] in {"idle_attack", "echo", "echo_count"}:
             return
         if self.active and self.active[0] is item:
             _, deadline = self.active
@@ -422,14 +424,36 @@ class RotationClock:
             self._pending_windup = None
             self._skip_next_windup = True
 
+    @property
+    def action_deadline(self):
+        if self.ordered_pass_deadline is None:
+            return self.visit_deadline
+        if self.in_ordered_pass:
+            return self.ordered_pass_deadline
+        return min(self.visit_deadline, self.ordered_pass_deadline)
+
+    def skip_visit(self, now):
+        self.in_ordered_pass = False
+        self.visit_deadline = self.module_ready_at = now
+
+    def _schedule_counted_attack(self, item, now):
+        self.remaining -= 1
+        self.next_attack = now + self.COUNTED_ATTACK_INTERVAL
+        # Reserve the rest of this batch even if the nominal visit is nearly over.
+        self.visit_deadline = max(
+            self.visit_deadline, self.next_attack + self.remaining * self.COUNTED_ATTACK_INTERVAL)
+        return {"kind": "left_click", "module": item}
+
     def next_action(self, now):
         if now < self.module_ready_at:
             active = self.active
             if not active or active[0]["kind"] != "attack_seconds":
                 return None
-            if now >= active[1] or now >= self.visit_deadline:
+            if now >= active[1] or now >= self.action_deadline:
                 return None
-        if now >= self.visit_deadline:
+        counted_attack_pending = (self.active and self.active[0]["kind"] == "attack_count"
+                                  and self.remaining > 0)
+        if now >= self.action_deadline and not counted_attack_pending:
             # A timed-out action must not bypass the visit's explicit destination.
             for item in self.columns[self.slot]:
                 target = SWITCH_ACTIONS.get(item["kind"])
@@ -442,7 +466,8 @@ class RotationClock:
             return {"kind": "select_slot", "module": column[0]}
         if now < self.cast_ready_at:
             idle = next((m for m in column if m['kind'] == 'idle_attack'), None)
-            return {'kind': 'idle_attack', 'module': idle} if idle and self.background_idle else None
+            allow_idle = self.ordered_pass_deadline is None or not self.in_ordered_pass
+            return {'kind': 'idle_attack', 'module': idle} if idle and self.background_idle and allow_idle else None
         if self.active:
             item, deadline = self.active
             kind = item["kind"]
@@ -459,7 +484,12 @@ class RotationClock:
                     return None
                 self.next_attack = now + self.attack_interval
                 return {"kind": "left_click", "module": item}
-            if kind in {"attack_count", "jump_attack", "heavy_count"} and self.remaining > 0:
+            if kind == "attack_count":
+                if self.next_attack - now > 1e-9:
+                    return None
+                if self.remaining > 0:
+                    return self._schedule_counted_attack(item, now)
+            if kind in {"jump_attack", "heavy_count"} and self.remaining > 0:
                 if now < self.next_attack:
                     return None
                 self.remaining -= 1
@@ -485,8 +515,10 @@ class RotationClock:
                 self.next_attack = now if kind == "echo_count" else now + max(.15, self.attack_interval)
                 return {"kind": COUNTED_CASTS[kind], "module": item}
             if kind in {"attack_count", "jump_attack", "attack_seconds", "heavy_count", "wait"}:
-                self.active = (item, min(self.visit_deadline, now + float(item["value"])))
+                self.active = (item, min(self.action_deadline, now + float(item["value"])))
                 self.remaining = int(item["value"])
+                if kind == "attack_count":
+                    return self._schedule_counted_attack(item, now)
                 self.next_attack = now + (max(.15, self.attack_interval) if kind == "heavy_count" else self.attack_interval)
                 if kind == "wait":
                     return {"kind": "wait", "module": item}
@@ -498,6 +530,8 @@ class RotationClock:
         # Finite actions execute once per visit. Once that ordered pass ends,
         # keep checking timed casts in card order for the rest of the visit.
         self.in_ordered_pass = False
+        if self.ordered_pass_deadline is not None and now >= self.action_deadline:
+            return None
         for item in column:
             if (item["kind"] in PERIODIC_ACTIONS
                     and now - self.last_run[item["id"]] >= float(item["interval"])):

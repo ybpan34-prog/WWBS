@@ -54,7 +54,7 @@ class ApiTests(unittest.TestCase):
             agent.unload()
             request.assert_not_called()
 
-    def test_key_not_saved_or_printed(self):
+    def test_key_is_restored_without_plaintext_and_is_bound_to_endpoint(self):
         config = LocalAgentConfig(True, "https://api.deepseek.com", "model", "deepseek", "private-key")
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.json"
@@ -62,7 +62,13 @@ class ApiTests(unittest.TestCase):
             self.assertNotIn("private-key", path.read_text())
             self.assertNotIn("private-key", repr(config))
             self.assertEqual(LocalAgentConfig.load(path).provider, "deepseek")
+            self.assertEqual(LocalAgentConfig.load(path).api_key, "private-key")
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            saved["endpoint"] = "https://other.example.com"
+            path.write_text(json.dumps(saved), encoding="utf-8")
             self.assertEqual(LocalAgentConfig.load(path).api_key, "")
+            LocalAgentConfig(provider="deepseek", endpoint=config.endpoint).save(path)
+            self.assertNotIn("protected_api_key", path.read_text(encoding="utf-8"))
 
     def test_invalid_address(self):
         for url in ("file:///secret", "https://user:key@host/v1", "https://host?key=secret"):

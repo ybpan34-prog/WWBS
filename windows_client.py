@@ -13,6 +13,7 @@ from rotation_capture import exclude_rotation_overlay
 
 
 user32 = ctypes.windll.user32
+user32.GetForegroundWindow.restype = wintypes.HWND
 kernel32 = ctypes.windll.kernel32
 
 SW_RESTORE = 9
@@ -410,8 +411,14 @@ class ClientWindowController:
             if held is not None:
                 held.discard(virtual_key) if key_up else held.add(virtual_key)
 
-    def screencap(self, target: Path, bring_to_front: bool = False, tolerate_blank: bool = False) -> str:
+    def is_foreground(self) -> bool:
+        return user32.GetForegroundWindow() == self.hwnd and not user32.IsIconic(self.hwnd)
+
+    def screencap(self, target: Path, bring_to_front: bool = False, tolerate_blank: bool = False,
+                  *, foreground_only: bool = False) -> str:
         self._ensure_window()
+        if foreground_only and not self.is_foreground():
+            raise ClickTargetChanged('游戏已切到后台，已取消截图。')
         if user32.IsIconic(self.hwnd):
             user32.ShowWindow(self.hwnd, SW_RESTORE)
             time.sleep(0.18)
@@ -422,15 +429,23 @@ class ClientWindowController:
         # crop it is not contaminated by wwbs (or any other window) covering the
         # game.  Some DirectX windows reject PrintWindow or return an empty frame,
         # so validate the result and fall back to a foreground desktop capture.
-        image = None if self._requires_foreground_capture() else self._capture_window_client(bbox)
+        image = None if foreground_only or self._requires_foreground_capture() else self._capture_window_client(bbox)
         method = "window"
         if (
             image is None
             or not self._capture_has_content(image)
             or self._capture_is_desktop_copy(image, bbox)
         ):
-            image, bbox = (self._capture_foreground_client(tolerate_blank=True) if tolerate_blank
-                           else self._capture_foreground_client())
+            if foreground_only:
+                with exclude_rotation_overlay():
+                    image = ImageGrab.grab(bbox=bbox, all_screens=True).convert("RGB")
+                if not self.is_foreground() or bbox != self._client_bbox():
+                    raise ClickTargetChanged('截图期间游戏窗口位置或焦点已变化。')
+                if not self._capture_has_content(image):
+                    raise BlankGameCapture('当前游戏画面为空白。')
+            else:
+                image, bbox = (self._capture_foreground_client(tolerate_blank=True) if tolerate_blank
+                               else self._capture_foreground_client())
             self.last_screen_bbox = bbox
             method = "foreground"
 
@@ -615,7 +630,8 @@ class ClientWindowController:
             raise RuntimeError('点击前页面已变化，取消旧坐标点击，需重新定位。')
         return target is not None
 
-    def tap(self, x: int, y: int, *, precise: bool = False, guard_team: bool = False, verify_bounds: bool = False) -> dict[str, tuple[int, int] | bool]:
+    def tap(self, x: int, y: int, *, precise: bool = False, guard_team: bool = False,
+            verify_bounds: bool = False, foreground_only: bool = False) -> dict[str, tuple[int, int] | bool]:
         if self._input_stopped():
             return {'cancelled': True}
         self._ensure_window()
@@ -630,7 +646,11 @@ class ClientWindowController:
             raise RuntimeError('精确点击目标超出屏幕范围，未发送点击。')
         screen_x, screen_y = clamped
         before = self.cursor_position()
-        self._focus_window()
+        if foreground_only:
+            if not self.is_foreground():
+                return {'cancelled': True}
+        else:
+            self._focus_window()
         moved, input_x, input_y, move_method = self._set_cursor_with_dpi_fallback(screen_x, screen_y)
         time.sleep(0.08)
         after_move = self.cursor_position()
@@ -640,6 +660,8 @@ class ClientWindowController:
             return {'cancelled': True}
         if verify_bounds and self._client_bbox() != self.last_screen_bbox:
             raise ClickTargetChanged('点击前窗口已移动，未发送点击。')
+        if foreground_only and not self.is_foreground():
+            return {'cancelled': True}
         self._send_mouse_button(MOUSEEVENTF_LEFTDOWN)
         time.sleep(0.08)
         self._send_mouse_button(MOUSEEVENTF_LEFTUP)

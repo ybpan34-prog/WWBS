@@ -85,15 +85,24 @@ class ImmediateAbsorbTests(unittest.TestCase):
                 monitor.close()
             worker.close()
 
-    def test_4c_detected_absorb_goes_to_collection_without_more_attack_inputs(self):
+    def test_confirmed_bar_disappearance_goes_to_collection_without_more_attack_inputs(self):
         runner = app.TaskRunner(Mock(), Mock(), dry_run=False)
         runner.max_cycles = 1
-        runner._inspect_4c_battle_state = Mock(return_value=(True, False))
+        runner._inspect_4c_battle_state = Mock(side_effect=[True, False, False])
         runner._collect_4c_reward = Mock()
         runner._sleep_interruptible = Mock()
+        runner._run_rotation_action = Mock(return_value=True)
         def monitor(_inspect, _initial, _stop, *, on_result):
-            on_result((False, '吸收'))
-            return Mock(error=None, poll=Mock(return_value=None))
+            states = iter((True, False))
+
+            def poll():
+                state = next(states)
+                if not state:
+                    on_result(state)
+                    self.assertTrue(runner._combat_input_cancel.is_set())
+                return (state,)
+
+            return Mock(error=None, poll=poll)
         with patch('tasks.combat_4c.BattleMonitor', side_effect=monitor):
             runner._run_4c_combat(Mock(timeout=30))
         runner.controller.left_click.assert_not_called()

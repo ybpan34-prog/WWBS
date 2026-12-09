@@ -55,6 +55,30 @@ class SeedLibraryUiTests(unittest.TestCase):
         self.assertEqual(len(buttons), 2)
         self.assertNotEqual(buttons[0].master, buttons[1].master)
 
+    def test_author_under_seed_name_is_sent_and_shown_on_library_card(self):
+        self.ui.rotation_store = default_store()
+        self.ui._rotation_editing_id = self.ui.rotation_store['active']
+        self.ui._rotation_save = Mock(return_value=True)
+        with patch.object(app.messagebox, 'askyesno', return_value=True), \
+                patch.object(app, 'upload_seed', return_value={'item': {'author': '测试作者'}}) as upload:
+            dialog = self.ui._rotation_export_seed()
+            self.root.update()
+            entries = [w for w in walk(dialog) if isinstance(w, tk.Entry)]
+            self.assertEqual(len(entries), 2)
+            entries.sort(key=lambda widget: widget.winfo_rooty())
+            entries[1].insert(0, '测试作者')
+            button = next(w for w in walk(dialog) if isinstance(w, RoundedButton) and w.cget('text') == '上传种子')
+            button.invoke()
+            self.wait_job(dialog)
+        self.assertEqual(upload.call_args.kwargs['author'], '测试作者')
+        dialog.destroy()
+        item = {'id': 'a'*24, 'name': '新的种子', 'modules': 18, 'author': '测试作者'}
+        with patch.object(app, 'search_seeds', return_value=([item], False)):
+            library = self.ui._rotation_online_seed_library()
+            self.wait_job(library)
+        self.assertTrue(any('作者：测试作者' in w.cget('text') for w in walk(library)
+                            if isinstance(w, tk.Label)))
+
     def test_seed_card_places_portraits_in_title_order_before_the_download_button(self):
         items = [{'id': 'a'*24, 'name': '绯守维', 'modules': 31},
                  {'id': 'b'*24, 'name': '默认战斗轴', 'modules': 15}]

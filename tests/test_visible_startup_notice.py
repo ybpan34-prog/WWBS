@@ -45,6 +45,28 @@ class VisibleStartupNoticeTests(unittest.TestCase):
                     root.after_cancel(timeout)
                 root.destroy()
 
+    def test_cli_waits_for_window_and_dispatches_once_after_delay(self):
+        ui = app.App.__new__(app.App)
+        ui.root = Mock()
+        ui.worker = None
+        ui.window_title = Mock()
+        ui.target_mode = Mock()
+        ui.target_mode.get.return_value = 'client'
+        ui._log = Mock()
+        run = Mock()
+        ui._quick_task_commands = {'daily': ('一键日常', run)}
+        ui._cli_run_request = app._parse_cli_args(['--run=daily', '--run-wait', '8', '--run-delay', '2'])
+        with patch.object(app, "ClientWindowController") as controller, \
+                patch.object(app.time, "monotonic", side_effect=[0, 1, 2, 3, 4]):
+            controller.return_value.connect.side_effect = [RuntimeError(), None, None, None]
+            self.assertTrue(ui._schedule_cli_task())
+            self.assertFalse(ui._schedule_cli_task())
+            ui.root.after_idle.call_args.args[0]()
+            for _ in range(3):
+                run.assert_not_called()
+                ui.root.after.call_args.args[1]()
+            run.assert_called_once_with()
+
     def test_admin_restart_still_skips_automatic_notice_after_ready(self):
         ui = app.App.__new__(app.App)
         ui.root = Mock()

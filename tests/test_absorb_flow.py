@@ -15,47 +15,11 @@ class AbsorbFlowTests(unittest.TestCase):
         Image.new("RGB", (1920, 1080), (25, 30, 35)).save(screen)
         return screen
 
-    def test_absorb_on_initial_frame_ends_only_battle_then_runs_remaining_rounds(self):
-        runner = app.TaskRunner(Mock(), Mock(), dry_run=False, max_cycles=2)
-        runner._sleep_interruptible = Mock()
-        runner._inspect_4c_battle_state = Mock(return_value=(True, "吸收"))
-        runner._run_rotation_action = Mock()
-        runner._collect_4c_reward = Mock()
-        runner._restart_4c_challenge = Mock()
-        runner._run_4c_combat(Mock(timeout=30))
-        self.assertEqual(runner._collect_4c_reward.call_count, 2)
-        runner._restart_4c_challenge.assert_called_once_with(2)
-        runner._run_rotation_action.assert_not_called()
-        self.assertFalse(runner.stop_event.is_set())
-
-    def test_fresh_absorb_text_is_a_battle_end_signal(self):
-        with tempfile.TemporaryDirectory() as directory:
-            screen = self.screen(directory)
-            with Image.open(screen) as source, Image.open(app.TEMPLATES_DIR / "4c" / "absorb_prompt_dark.png") as prompt:
-                source.paste(prompt.convert("RGB"), (1200, 515))
-                source.save(screen)
-            runner = app.TaskRunner(Mock(), Mock())
-            runner.matcher.templates_dir = app.TEMPLATES_DIR / "4c"
-            runner._capture_for_matching = Mock()
-            runner._boss_name_ratio = Mock(return_value=.03)
-            runner._boss_bar_track_score = Mock(return_value=.3)
-            self.assertEqual(runner._inspect_4c_battle_state(screen, 1, 0), (True, "吸收"))
-            self.assertTrue(runner._4c_switch_end_present(screen))
-
-            runner.skip_4c_absorb = True
-            self.assertEqual(runner._inspect_4c_battle_state(screen, 2, 0), (True, False))
-            self.assertFalse(runner._4c_switch_end_present(screen))
-            runner._inspect_4c_boss_header = Mock(return_value=False)
-            self.assertEqual(runner._inspect_4c_battle_state(screen, 2, 1), (False, False))
-
-    def test_skip_absorb_preserves_reward_notice_as_battle_end_signal(self):
-        runner = app.TaskRunner(Mock(), Mock(), skip_4c_absorb=True)
+    def test_absorb_prompt_does_not_override_the_boss_health_bar(self):
+        runner = app.TaskRunner(Mock(), Mock())
         runner._inspect_4c_boss_header = Mock(return_value=True)
-        runner._4c_reward_hint_present = Mock(return_value=True)
-        runner._find_4c_absorb_prompt = Mock()
-        screen = Path("not-needed.png")
-        self.assertEqual(runner._inspect_4c_battle_state(screen, 1, 0), (True, "领取奖励"))
-        self.assertTrue(runner._4c_switch_end_present(screen))
+        runner._find_4c_absorb_prompt = Mock(return_value=(Mock(), "吸收"))
+        self.assertIs(runner._inspect_4c_battle_state(Path("not-needed.png"), 1, 0), True)
         runner._find_4c_absorb_prompt.assert_not_called()
 
     def test_skip_absorb_suppresses_execute_only_in_4c(self):
@@ -86,16 +50,6 @@ class AbsorbFlowTests(unittest.TestCase):
                 runner._run_4c_combat(app.Step(action="combat_4c", text=scene))
                 next_step = "respawn" if scene else "restart"
                 self.assertEqual([call[0] for call in calls.mock_calls], ["battle", next_step, "battle"])
-
-    def test_sidebar_hint_works_from_actual_4c_template_group(self):
-        with tempfile.TemporaryDirectory() as directory:
-            screen = self.screen(directory)
-            with Image.open(screen) as source, Image.open(Path(__file__).parent / "fixtures" / "4c-reward-sidebar.png") as sidebar:
-                source.paste(sidebar, (0, 0))
-                source.save(screen)
-            runner = app.TaskRunner(Mock(), Mock())
-            runner.matcher.templates_dir = app.TEMPLATES_DIR / "4c"
-            self.assertTrue(runner._4c_reward_hint_present(screen))
 
     def test_prompt_is_absorbed_before_any_movement(self):
         with tempfile.TemporaryDirectory() as directory:

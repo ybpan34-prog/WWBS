@@ -1,5 +1,6 @@
 """Public seed exchange: upload axes only; local settings are never sent."""
 import json
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -8,6 +9,8 @@ from combat_seed import decode_seed
 
 SERVICE_URL = 'https://wwbs-seed-library.netlify.app/.netlify/functions/seeds'
 MAX_RESPONSE_BYTES = 1024*1024
+MAX_AUTHOR_LENGTH = 24
+AUTHOR_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 
 
 def _request(query=None, payload=None, *, opener=urllib.request.urlopen):
@@ -35,14 +38,29 @@ def _request(query=None, payload=None, *, opener=urllib.request.urlopen):
     return result
 
 
-def upload_seed(seed: str, *, opener=urllib.request.urlopen):
+def normalize_author(author: str) -> str:
+    if not isinstance(author, str) or AUTHOR_CONTROL.search(author) or len(author.strip()) > MAX_AUTHOR_LENGTH:
+        raise ValueError(f"作者名称最多 {MAX_AUTHOR_LENGTH} 字，且只能填写一行。")
+    return author.strip()
+
+
+def upload_seed(seed: str, *, author: str = "", opener=urllib.request.urlopen):
     decoded = decode_seed(seed)
     if not seed.startswith('【') or not decoded.get('seed_name'):
         raise ValueError('请用当前版本生成种子后上传')
-    result = _request(payload={'seed': seed}, opener=opener)
+    author = normalize_author(author)
+    payload = {'seed': seed}
+    if author:
+        health = _request({'health': '1'}, opener=opener)
+        if health.get('authorNames') is not True:
+            raise RuntimeError('在线种子库暂未支持作者署名，带署名的种子尚未上传。')
+        payload['author'] = author
+    result = _request(payload=payload, opener=opener)
     item = result.get('item', {})
-    if item.get('name') != decoded['seed_name'] or not isinstance(item.get('id'), str):
+    if not isinstance(item, dict) or item.get('name') != decoded['seed_name'] or not isinstance(item.get('id'), str):
         raise ValueError('种子库返回的种子名称不一致')
+    if author and not result.get('duplicate') and item.get('author') != author:
+        raise ValueError('种子库未确认保存作者署名。')
     return result
 
 

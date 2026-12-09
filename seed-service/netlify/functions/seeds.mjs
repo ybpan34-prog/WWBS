@@ -12,9 +12,16 @@ export async function handle(request, store) {
       if(Number(request.headers.get('content-length')||0)>32768)return response({error:'上传内容过大'},413);
       const text=await request.text();
       if(Buffer.byteLength(text)>32768)return response({error:'上传内容过大'},413);
-      const data=JSON.parse(text), parsed=readSeed(data.seed);
+      const data=JSON.parse(text);
+      const authorInput=data?.author ?? '';
+      if (typeof authorInput!=='string' || /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/u.test(authorInput)
+          || Array.from(authorInput.trim()).length>24) {
+        return response({error:'作者名称最多 24 字，且只能填写一行。'},400);
+      }
+      const author=authorInput.trim(), parsed=readSeed(data?.seed);
       const item={id:parsed.id,name:parsed.name,seed:parsed.seed,modules:parsed.modules,
                   order:parsed.order,times:parsed.times,created:new Date().toISOString()};
+      if(author)item.author=author;
       const key='records/'+item.id;
       const created=await store.setJSON(key,item,{onlyIfNew:true});
       const record=created.modified?item:await store.get(key,{type:'json'});
@@ -26,7 +33,7 @@ export async function handle(request, store) {
       return response({item:record,duplicate:!created.modified},created.modified?201:200);
     }
     if(request.method!=='GET')return response({error:'不支持该请求'},405);
-    if(url.searchParams.has('health'))return response({ok:true,format:5,actions:supportedActions});
+    if(url.searchParams.has('health'))return response({ok:true,format:5,authorNames:true,actions:supportedActions});
     const id=url.searchParams.get('id');
     if(id) {
       if(!/^[0-9a-f]{24}$/.test(id))return response({error:'种子编号无效'},400);

@@ -14,7 +14,7 @@ from tasks.weekly_rewards import WeeklyLimitReached
 from tasks.combat_4c import Combat4CTask
 from tasks.dreamland import (DEFAULT_GROUP_NAME, WEEKLY_CLICK_INTERVAL,
                         WEEKLY_TEMPLATE_THRESHOLD, DreamlandTask)
-from tasks.models import Step, WeeklyTask
+from tasks.models import Step, TaskSafetyStop, WeeklyTask
 from tasks.other import OtherTask
 from tasks.guide_challenges import run_forgery_challenge, run_story_skip
 
@@ -35,7 +35,6 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
     HEAVY_ATTACK_HOLD_MS = 800
     MAIN_Q_INTERVAL = 20.0
     COMBAT_ULTIMATE_INTERVAL = 15.0
-    ECHO_ACTION_SETTLE_DELAY = 1.0
     ULTIMATE_INDICATOR_REGION = (0.755, 0.74, 0.875, 0.95)
     ULTIMATE_RING_MIN_SATURATION = 0.27
     ULTIMATE_RING_MIN_COLOR_COVERAGE = 0.30
@@ -48,7 +47,7 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
     HEAL_Q_TO_RETURN_DELAY = 0.80
     REWARD_INITIAL_CHECK_DELAY = 0.15
     EMPTY_HEALTH_CONFIRMATIONS = 3
-    EMPTY_HEALTH_CONFIRMATION_INTERVAL = 0.15
+    EMPTY_HEALTH_CONFIRMATION_INTERVAL = 0.55
     BOSS_HEADER_CHECK_INTERVAL = 0.15
     DAILY_BATTLE_END_CHECK_INTERVAL = 1.0
     DAILY_TASK_MISSING_CONFIRMATIONS = 3
@@ -81,6 +80,7 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
         weekly_test_mode: bool = False,
         rotation_feedback=None,
         skip_4c_absorb: bool = False,
+        auto_4c_revive: bool = False,
     ):
         self.controller = controller
         self.log = log
@@ -96,6 +96,7 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
         self.daily_heal_enabled = bool(daily_heal_enabled)
         self.boss_challenge = boss_challenge
         self.skip_4c_absorb = skip_4c_absorb
+        self.auto_4c_revive = auto_4c_revive
         self.notice = notice or (lambda _message: None)
         self.warning = warning or (lambda _message: None)
         self.rotation_modules = rotation_modules if rotation_modules is not None else active_modules(default_store())
@@ -147,6 +148,8 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
                 return
             try:
                 return self._run_task_once(task)
+            except TaskSafetyStop:
+                raise
             except (RuntimeError, OSError):
                 if self.stop_event.is_set():
                     return
@@ -197,6 +200,9 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
             name = step.label or step.action
             self.log(f"  {index}. {name}")
             self._run_step(step)
+        if self.stop_event.is_set():
+            self.log("收到停止信号，任务已中断。")
+            return
         self.log(f"完成任务: {task.name}")
 
     def _run_step(self, step: Step) -> None:

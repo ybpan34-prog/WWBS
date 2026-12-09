@@ -8,11 +8,13 @@ import numpy as np
 from PIL import Image
 
 from combat_rotation import BattleMonitor, IdleAttackWorker, RotationClock, SLOT_NAMES, SWITCH_ACTIONS
-from tasks.models import Step
+from tasks.models import Step, TaskSafetyStop
+from tasks.revive_4c import read_revive_dialog
 
 
 APP_DIR = Path(__file__).resolve().parent.parent
 TEMPLATES_DIR = APP_DIR / "templates"
+ROLE_SCREENSHOT = APP_DIR / "_role_screenshot.png"
 
 
 class Combat4CTask:
@@ -80,11 +82,11 @@ class Combat4CTask:
 
     def _run_4c_battle(self, step: Step, skill_key: str, ultimate_key: str, cycle_index: int) -> None:
         started = time.monotonic()
-        deadline = started + max(30.0, step.timeout)
+        timeout = max(0.1, float(step.timeout))
+        deadline = started + timeout
         modules = self.rotation_presets.get("combat_4c", self.rotation_modules)
         self._rotation_slot = None
         self._rotation_battle_finished = False
-        self._rotation_end_check = self._4c_switch_end_present
         self._combat_animation_until = 0.
         self._combat_input_cancel.clear()
         self._rotation_continuous_started = False
@@ -100,63 +102,59 @@ class Combat4CTask:
                                        heavy_hold_ms=self.HEAVY_ATTACK_HOLD_MS,
                                        on_error=lambda exc: self.log(f"    空闲普攻失败：{exc}"))
         self._rotation_idle_worker = idle_worker
+        self._4c_battle_deadline = deadline
         monitor = None
         try:
             inspect = lambda: self._inspect_4c_battle_state(screenshot, cycle_index, 0, log_result=False)
             initial = inspect()
             rotation = RotationClock(modules, time.monotonic(), self.MAIN_ATTACK_CLICK_INTERVAL,
                                      self.rotation_times.get("combat_4c"), background_idle=True,
-                                     slot_order=self.rotation_orders.get("combat_4c"))
-            def stop_on_prompt(result):
-                if result[1]:
-                    self._rotation_battle_finished = True
+                                     slot_order=self.rotation_orders.get("combat_4c"),
+                                     ordered_pass_deadline=deadline)
+            def pause_when_bar_disappears(present):
+                if present is False and boss_header_seen:
                     self._combat_input_cancel.set()
-                    idle_worker.close()
-                    attack_enabled.clear()
-                    self.controller.release_keys(("W", "A", "S", "D", "SPACE", "1", "2", "3"))
-                    self.log(f"    识别到{result[1]}，立即停止战斗输入。")
-            monitor = BattleMonitor(inspect, initial, self.stop_event, on_result=stop_on_prompt)
+                    idle_worker.pause()
+
+            monitor = BattleMonitor(inspect, initial, self.stop_event, on_result=pause_when_bar_disappears)
             while time.monotonic() < deadline:
                 if self.stop_event.is_set():
                     return
                 now = time.monotonic()
                 checked = monitor.poll()
                 if checked is not None:
-                    header_present, reward_hint = checked[0]
+                    header_present = checked[0]
                     last_header_check = time.monotonic()
-                    if reward_hint:
-                        idle_worker.pause()
-                        monitor.pause()
-                        attack_enabled.clear()
-                        self.controller.release_keys()
-                        hint = reward_hint if isinstance(reward_hint, str) else "领取奖励"
-                        self.log(f"    第{cycle_index}轮：出现{hint}提示，战斗已结束。")
-                        return
-                    elif header_present:
+                    if header_present:
                         boss_header_seen = True
+                        self._combat_input_cancel.clear()
                     elif header_present is None or time.monotonic() < self._combat_animation_until:
                         # Ultimate cutscenes hide the HUD. Keep the current axis
                         # and idle attacks running; this frame is not a defeat.
-                        pass
+                        self._combat_input_cancel.clear()
                     elif boss_header_seen:
+                        self._combat_input_cancel.set()
                         idle_worker.pause()
+                        self._show_rotation_module("combat_4c", None)
                         monitor.pause()
                         attack_enabled.clear()
                         with attack_lock:
                             pass
                         missing_header_checks = 1
                         self.controller.release_keys()
-                        self.log("    战斗监测发现首领名字与血条疑似消失，暂停攻击并快速复核。")
+                        self.log("    战斗监测发现首领血条疑似消失，暂停攻击并快速复核。")
                         while missing_header_checks < self.EMPTY_HEALTH_CONFIRMATIONS:
-                            self._sleep_interruptible(self.EMPTY_HEALTH_CONFIRMATION_INTERVAL)
-                            header_present, reward_hint = self._inspect_4c_battle_state(
+                            self._sleep_interruptible(min(self.EMPTY_HEALTH_CONFIRMATION_INTERVAL,
+                                                          max(0, deadline - time.monotonic())))
+                            if self.stop_event.is_set():
+                                return
+                            if time.monotonic() >= deadline:
+                                break
+                            header_present = self._inspect_4c_battle_state(
                                 screenshot,
                                 cycle_index,
                                 missing_header_checks,
                             )
-                            if reward_hint:
-                                self.log(f"    第{cycle_index}轮：复核发现结束提示，战斗已结束。")
-                                return
                             if header_present is None or time.monotonic() < self._combat_animation_until:
                                 missing_header_checks = 0
                                 break
@@ -167,29 +165,39 @@ class Combat4CTask:
                         if missing_header_checks >= self.EMPTY_HEALTH_CONFIRMATIONS:
                             self.controller.release_keys()
                             self.log(
-                                f"    第{cycle_index}轮：已确认首领名字与整条血条彻底消失。"
+                                f"    第{cycle_index}轮：已确认首领血条已连续消失。"
                             )
                             return
+                        self._combat_input_cancel.clear()
                         monitor.resume()
                         last_header_check = time.monotonic()
-                    elif now - started >= 15.0:
-                        raise RuntimeError("没有检测到屏幕顶部的首领名字和血条，已停止4C刷取。请先进入战斗。")
+                    elif not boss_header_seen and now - started >= 15.0:
+                        raise TaskSafetyStop("没有检测到屏幕顶部的首领血条，已停止4C刷取。请先进入战斗。")
                 elif now - last_header_check >= self.BOSS_HEADER_CHECK_INTERVAL:
                     monitor.request()
+                if time.monotonic() >= deadline:
+                    break
+                if self._combat_input_cancel.is_set():
+                    self._sleep_interruptible(.025)
+                    continue
                 action = rotation.next_action(time.monotonic())
                 if not self._run_rotation_action(action, rotation, skill_key, ultimate_key,
                                                  attack_enabled, attack_lock, mode="combat_4c"):
                     return
                 self._sleep_interruptible(0.025)
-            raise RuntimeError("单轮4C战斗达到安全时限，已自动停止。")
+            self._combat_input_cancel.set()
+            raise TaskSafetyStop(f"第{cycle_index}轮4C达到 {timeout:g} 秒，未确认击败首领，已停止整项刷取。")
         finally:
             self._show_rotation_module("combat_4c", None)
             idle_worker.close()
             self._rotation_end_check = None
             self._rotation_idle_worker = None
+            self._4c_battle_deadline = float("inf")
             attack_enabled.clear()
             try:
                 self.controller.release_keys()
+            except Exception as exc:
+                self.log(f"    释放战斗按键时遇到问题：{exc}")
             finally:
                 if monitor is not None:
                     monitor.close()
@@ -200,44 +208,45 @@ class Combat4CTask:
 
     def _inspect_4c_battle_state(
         self, screenshot: Path, cycle_index: int, missing_checks: int, *, log_result: bool = True,
-    ) -> tuple[bool | None, bool | str]:
-        # Both signals use the same fresh frame; the reward hint is optional.
+    ) -> bool | None:
         inspected_at = time.monotonic()
-        header_present = self._inspect_4c_boss_header(
-            screenshot, cycle_index, missing_checks, log_result=log_result,
-        )
-        if self._4c_reward_hint_present(screenshot):
-            return header_present, "领取奖励"
-        if not self.skip_4c_absorb:
-            try:
-                with Image.open(screenshot) as captured:
-                    scale = captured.width / 1920.0
-                prompt, _name = self._find_4c_absorb_prompt(screenshot, scale, fast=True)
-            except (OSError, ValueError):
-                prompt = None
-            if prompt is not None:
-                return header_present, "吸收"
-        if not header_present:
-            native_check = callable(getattr(type(self.controller), 'active_character_slot', None))
-            if (inspected_at < self._combat_animation_until
-                    or (native_check and (not self._overworld_hud_ready(screenshot)
-                                          or self.controller.active_character_slot(screenshot) is None))):
-                return None, False
-        return header_present, False
+        if self._inspect_4c_boss_header(screenshot, cycle_index, missing_checks, log_result=log_result):
+            return True
+        if self._4c_fight_objective_present(screenshot):
+            return True
+        native_check = callable(getattr(type(self.controller), 'active_character_slot', None))
+        if (inspected_at < self._combat_animation_until
+                or (native_check and (not self._overworld_hud_ready(screenshot)
+                                      or self.controller.active_character_slot(screenshot) is None))):
+            return None
+        return False
 
-    def _4c_reward_hint_present(self, screenshot: Path) -> bool:
+    def _4c_leviathan_present(self, screenshot: Path) -> bool:
         try:
             with Image.open(screenshot) as source:
                 width, height = source.size
-        except (OSError, ValueError):
+        except OSError:
             return False
-        scale = height / 1080.0
-        match = self._find_daily_template(
-            str(TEMPLATES_DIR / "4c" / "claim_reward_hint.png"), threshold=0.86,
-            region=(0, round(height * 0.12), round(width * 0.20), round(height * 0.65)),
-            scales=[scale, scale * 0.96, scale * 1.04], screenshot=screenshot,
-        )
-        return match is not None
+        scale = width / 1920.0
+        titlebar = max(0, height - round(width * 9 / 16))
+        return self._find_daily_template(
+            str(TEMPLATES_DIR / "4c" / "leviathan_name.png"), threshold=.84,
+            region=(round(width * .40), titlebar, round(width * .64), titlebar + round(70 * scale)),
+            scales=[scale, scale * .96, scale * 1.04], screenshot=screenshot,
+        ) is not None
+
+    def _4c_fight_objective_present(self, screenshot: Path) -> bool:
+        try:
+            with Image.open(screenshot) as source:
+                width, height = source.size
+        except OSError:
+            return False
+        scale = width / 1920.0
+        return self._find_daily_template(
+            str(TEMPLATES_DIR / "4c" / "defeat_enemy_hint.png"), threshold=0.88,
+            region=(0, round(height * .17), round(width * .15), round(height * .40)),
+            scales=[scale, scale * .96, scale * 1.04], screenshot=screenshot,
+        ) is not None
 
     def _inspect_4c_boss_header(
         self,
@@ -247,12 +256,14 @@ class Combat4CTask:
         *,
         log_result: bool = True,
     ) -> bool:
-        """Capture the boss header and report whether its name or full track remains."""
+        """Capture a fresh frame and look for the boss bar track."""
         self._capture_for_matching(screenshot)
         health_ratio = self._boss_health_ratio(screenshot)
         name_ratio = self._boss_name_ratio(screenshot)
         bar_track_score = self._boss_bar_track_score(screenshot)
-        header_present = name_ratio >= 0.015 or bar_track_score >= 0.18
+        # A bright sky or a pale line can look like a name or track in
+        # isolation. Only the shape of the boss bar can keep combat active.
+        header_present = bar_track_score >= 0.18 or self._4c_leviathan_present(screenshot)
         confirmation = 0 if header_present else missing_checks + 1
         if log_result:
             self.log(
@@ -295,17 +306,8 @@ class Combat4CTask:
         occupied = {item.get("slot", 1) for item in modules}
         return next(slot for slot in self.rotation_orders.get(mode, [1, 2, 3]) if slot in occupied)
 
-    def _4c_switch_end_present(self, screenshot: Path) -> bool:
-        if self._4c_reward_hint_present(screenshot):
-            return True
-        if self.skip_4c_absorb:
-            return False
-        with Image.open(screenshot) as image:
-            scale = image.width / 1920
-        return self._find_4c_absorb_prompt(screenshot, scale, fast=True)[0] is not None
-
     def _read_rotation_slot(self, *, check_end: bool = True) -> int | None:
-        screenshot = APP_DIR / '_role_screenshot.png'
+        screenshot = ROLE_SCREENSHOT
         self._capture_for_matching(screenshot)
         observed = self.controller.active_character_slot(screenshot)
         # The first frame checks settlement. On the second, inspect it again only
@@ -338,7 +340,8 @@ class Combat4CTask:
                     worker.close()
                 else:
                     worker.pause()
-            if switched is None or self.stop_event.is_set() or self._rotation_battle_finished:
+            if (switched is None or self.stop_event.is_set() or self._rotation_battle_finished
+                    or time.monotonic() >= getattr(self, "_4c_battle_deadline", float("inf"))):
                 return False
             if switched:
                 self.controller.middle_click()
@@ -358,12 +361,28 @@ class Combat4CTask:
 
     def _confirm_rotation_slot(self, slot, worker) -> bool | None:
         """Return whether a switch was sent, or None if the role stayed unconfirmed."""
-        deadline = time.monotonic()+6.0
+        battle_deadline = getattr(self, "_4c_battle_deadline", float("inf"))
+        deadline = min(time.monotonic()+6.0, battle_deadline)
+        in_4c = battle_deadline < float("inf")
+        revived = False
         attempt, observed = 0, None
         while time.monotonic() < deadline and not self.stop_event.is_set():
             observed = self._read_rotation_slot()
-            if self._rotation_battle_finished or self.stop_event.is_set():
+            if (self._rotation_battle_finished or self.stop_event.is_set()
+                    or (in_4c and self._combat_input_cancel.is_set())):
                 return None
+            if in_4c and observed is None and (dialog := read_revive_dialog(ROLE_SCREENSHOT)):
+                worker.pause()
+                if not self.auto_4c_revive:
+                    raise TaskSafetyStop("检测到角色倒地，自动复苏已关闭。请处理复苏窗口后重试。")
+                if revived:
+                    raise TaskSafetyStop("复苏后再次出现复苏窗口，已停止4C，请检查角色状态。")
+                self.controller.release_keys()
+                if not self._revive_4c_character(dialog, battle_deadline):
+                    return None
+                revived = True
+                deadline = min(time.monotonic()+6.0, battle_deadline)
+                continue
             if observed is None and time.monotonic() < self._combat_animation_until:
                 self._sleep_interruptible(.08)
                 continue
@@ -380,12 +399,15 @@ class Combat4CTask:
                     return None
             attempt += 1
             with worker.input_lock:
-                if self.stop_event.is_set() or self._rotation_battle_finished:
+                if (self.stop_event.is_set() or self._rotation_battle_finished
+                        or (in_4c and self._combat_input_cancel.is_set())
+                        or time.monotonic() >= deadline):
                     return None
                 self.controller.release_keys(("W", "A", "S", "D", "SPACE", "1", "2", "3"))
                 self.controller.press_key(str(slot), 65)
-            worker.arm_switch_confirmation(deadline)
-            self.log(f"    请求切到{SLOT_NAMES[slot]}（第{attempt}次），边普攻边确认头像栏。")
+            if not in_4c:
+                worker.arm_switch_confirmation(deadline)
+            self.log(f"    请求切到{SLOT_NAMES[slot]}（第{attempt}次），确认头像栏。")
             self._sleep_interruptible(.08)
         if self.stop_event.is_set():
             return None
@@ -393,6 +415,61 @@ class Combat4CTask:
         self._rotation_slot = observed or 0
         self.log(f"    未能确认切到{SLOT_NAMES[slot]}，最后识别为{current}；跳过本次角色模块，继续下一个角色。")
         return None
+
+    def _revive_4c_character(self, dialog, battle_deadline) -> bool:
+        from windows_client import ClickTargetChanged
+
+        def can_continue():
+            return not self.stop_event.is_set() and time.monotonic() < battle_deadline
+
+        def click(point):
+            if not can_continue():
+                return False
+            try:
+                result = self.controller.tap(*point, precise=True, verify_bounds=True, foreground_only=True)
+            except ClickTargetChanged as exc:
+                raise TaskSafetyStop("复苏窗口位置已变化，请手动确认后重试。") from exc
+            if result.get("cancelled") and not self.stop_event.is_set():
+                raise TaskSafetyStop("复苏期间游戏失去焦点，请检查复苏窗口。")
+            return not result.get("cancelled")
+
+        def read_frame():
+            self._sleep_interruptible(.12)
+            if not can_continue():
+                return None
+            try:
+                self._capture_for_matching(ROLE_SCREENSHOT)
+                return read_revive_dialog(ROLE_SCREENSHOT)
+            except (RuntimeError, OSError) as exc:
+                if self.stop_event.is_set():
+                    return None
+                raise TaskSafetyStop("复苏途中无法复核游戏画面，请手动检查角色状态。") from exc
+
+        for card in dialog.cards:
+            if not click(card):
+                return False
+            selection_deadline = min(time.monotonic()+.9, battle_deadline)
+            while can_continue() and time.monotonic() < selection_deadline:
+                current = read_frame()
+                if current is None:
+                    if not can_continue():
+                        return False
+                    raise TaskSafetyStop("复苏窗口在确认用药前关闭，请检查角色状态。")
+                if (current.selected is not None and current.confirm is not None
+                        and abs(current.selected[0] - card[0]) <= current.selection_tolerance):
+                    if not click(current.confirm):
+                        return False
+                    close_deadline = min(time.monotonic()+3.0, battle_deadline)
+                    while can_continue() and time.monotonic() < close_deadline:
+                        if read_frame() is None and can_continue():
+                            self.log("    已使用可用的复苏药，重新确认上场角色。")
+                            return True
+                    if not can_continue():
+                        return False
+                    raise TaskSafetyStop("用药后复苏窗口未关闭，已停止4C，避免重复用药。")
+        if not can_continue():
+            return False
+        raise TaskSafetyStop("当前没有可确认使用的复苏药，已停止4C。")
 
     def _run_rotation_action(self, action: dict | None, rotation: RotationClock,
                              skill_key: str, ultimate_key: str,
@@ -406,8 +483,16 @@ class Combat4CTask:
                 self._show_rotation_module(mode, None, between_actions=True)
             return not self.stop_event.is_set()
         kind, item = action["kind"], action["module"]
-        if kind == "execute" and mode == "combat_4c" and self.skip_4c_absorb:
-            return True
+        ordered_4c = (mode == "combat_4c" and isinstance(rotation, RotationClock)
+                      and rotation.ordered_pass_deadline is not None)
+        action_deadline = rotation.action_deadline if ordered_4c else rotation.visit_deadline
+        if mode == "combat_4c":
+            if self._combat_input_cancel.is_set():
+                return True
+            if kind == "select_slot":
+                self._show_rotation_module(mode, None)
+            if kind == "execute" and self.skip_4c_absorb:
+                return True
         idle_worker = getattr(self, "_rotation_idle_worker", None)
         if kind == "idle_attack":
             if idle_worker is not None and self._rotation_slot == item.get("slot", 1):
@@ -426,7 +511,15 @@ class Combat4CTask:
             self._show_rotation_module(mode, item["id"])
             target = SWITCH_ACTIONS[kind]
             switched = self._rotation_slot != target
-            if not self._switch_rotation_slot_by_key(target):
+            if mode == "combat_4c":
+                if not self._select_rotation_slot(target, verify=True):
+                    if ordered_4c and self._combat_input_cancel.is_set():
+                        rotation.cursor -= 1
+                        rotation.last_run[item["id"]] = float("-inf")
+                        return True
+                    rotation.skip_visit(time.monotonic())
+                    return not self.stop_event.is_set() and not self._rotation_battle_finished
+            elif not self._switch_rotation_slot_by_key(target):
                 return False
             now = time.monotonic()
             if not rotation.switch_to(target, now):
@@ -445,8 +538,11 @@ class Combat4CTask:
         elif not self._select_rotation_slot(slot, verify=kind == "select_slot"):
             if self.stop_event.is_set() or self._rotation_battle_finished:
                 return False
+            if ordered_4c and self._combat_input_cancel.is_set():
+                rotation.needs_select = True
+                return True
             # Skip this visit without pretending that the requested role is active.
-            rotation.visit_deadline = time.monotonic()
+            rotation.skip_visit(time.monotonic())
             return True
         if self._rotation_battle_finished or self.stop_event.is_set():
             return False
@@ -458,7 +554,7 @@ class Combat4CTask:
             self._show_rotation_module(mode, item["id"])
             rotation.finish_module_action(item, time.monotonic())
             return True
-        if time.monotonic() >= rotation.visit_deadline:
+        if time.monotonic() >= action_deadline:
             return True
         self._show_rotation_module(mode, item["id"])
         if kind == "left_click":
@@ -466,24 +562,30 @@ class Combat4CTask:
         elif kind in {"hold_left", "heavy_seconds"}:
             if kind == "heavy_seconds":
                 duration = round(float(item["value"]) * 1000)
+                if mode == "combat_4c":
+                    duration = min(duration, max(1, round((action_deadline-time.monotonic())*1000)))
             else:
-                remaining_ms = max(1, round((rotation.visit_deadline - time.monotonic()) * 1000))
+                remaining_ms = max(1, round((action_deadline - time.monotonic()) * 1000))
                 duration = min(self.HEAVY_ATTACK_HOLD_MS, remaining_ms)
             if callable(getattr(type(self.controller), 'hold_left_button_cancelable', None)):
                 self.controller.hold_left_button_cancelable(duration, self._combat_input_cancel)
             else:
                 self.controller.hold_left_button(duration)
         elif kind == "skill_hold":
-            self.controller.hold_binding(skill_key, min(1000, round(item["value"] * 1000)), self._combat_input_cancel)
+            duration = min(1000, round(item["value"] * 1000))
+            if mode == "combat_4c":
+                duration = min(duration, max(1, round((action_deadline-time.monotonic())*1000)))
+            self.controller.hold_binding(skill_key, duration, self._combat_input_cancel)
         elif kind == "jump":
             self.controller.press_key("SPACE", 50)
         elif kind == "execute":
             self.controller.press_key("F", 65)
         elif kind == "dodge":
             self.controller.right_click()
-        elif kind == "echo" and item["kind"] == "echo_count":
+        elif kind == "echo":
+            rotation.last_run[item["id"]] = time.monotonic()
             self.controller.press_key("Q", 120)
-        elif kind in {"skill", "ultimate", "echo"}:
+        elif kind in {"skill", "ultimate"}:
             if self.stop_event.is_set():
                 return False
             rotation.last_run[item["id"]] = time.monotonic()
@@ -491,29 +593,25 @@ class Combat4CTask:
             idle_module = next((module for module in rotation.columns[rotation.slot]
                                 if module['kind'] == 'idle_attack'), None)
             resume_idle = (idle_worker is not None and rotation.background_idle
-                           and idle_module is not None and not explicit_wait)
+                           and idle_module is not None and not explicit_wait
+                           and (not ordered_4c or not rotation.in_ordered_pass))
             if kind == "skill":
                 self.controller.press_binding(skill_key, 65)
                 if not (explicit_wait or resume_idle):
-                    self._sleep_interruptible(min(0.20, max(0, rotation.visit_deadline - time.monotonic())))
-            elif kind == "ultimate":
-                self._cast_timed_ultimate(ultimate_key, attack_enabled, attack_lock, resume_attacks=False,
-                                         settle_delay=0 if explicit_wait or resume_idle else min(0.8, max(0, rotation.visit_deadline - time.monotonic())))
+                    self._sleep_interruptible(min(0.20, max(0, action_deadline - time.monotonic())))
             else:
-                self.controller.press_key("Q", 120)
-                if not (explicit_wait or resume_idle):
-                    self._sleep_interruptible(min(self.ECHO_ACTION_SETTLE_DELAY,
-                                                  max(0, rotation.visit_deadline - time.monotonic())))
+                self._cast_timed_ultimate(ultimate_key, attack_enabled, attack_lock, resume_attacks=False,
+                                         settle_delay=0 if explicit_wait or resume_idle else min(0.8, max(0, action_deadline - time.monotonic())))
             # Resume only after the cast key is released. Due-module inspection
             # then runs alongside the idle worker; actual actions pause it again.
             if resume_idle and not self.stop_event.is_set() and not self._rotation_battle_finished:
                 # Preserve the skill-to-skill cadence, but represent it in the
                 # scheduler so idle clicks and ending checks remain responsive.
-                delay = {'skill': .2, 'ultimate': .8, 'echo': self.ECHO_ACTION_SETTLE_DELAY}[kind]
+                delay = .2 if kind == "skill" else .8
                 rotation.defer_cast_followup(time.monotonic(), delay)
                 idle_worker.arm(idle_module, rotation.visit_deadline, not_before=time.monotonic()+rotation.module_gap)
         elif kind == "approach":
-            duration = min(float(item["value"]), max(0, rotation.visit_deadline - time.monotonic()))
+            duration = min(float(item["value"]), max(0, action_deadline - time.monotonic()))
             if callable(getattr(type(self.controller), 'press_keys_cancelable', None)):
                 self.controller.press_keys_cancelable(("W",), max(1, round(duration*1000)), self._combat_input_cancel)
             else:
@@ -609,7 +707,7 @@ class Combat4CTask:
                     next_lock = time.monotonic()+3
             self._sleep_interruptible(.35)
         if not self.stop_event.is_set():
-            raise RuntimeError("等待首领刷新超时，请确认角色仍在首领附近。")
+            raise TaskSafetyStop("等待大世界首领刷新超时，已停止4C刷取。请确认角色仍在首领附近。")
 
     def _capture_4c_absorb_prompt(self, screenshot):
         self._capture_for_matching(screenshot)
@@ -741,9 +839,13 @@ class Combat4CTask:
         return best, best_name
 
     def _restart_4c_challenge(self, next_cycle: int) -> None:
+        if self.stop_event.is_set():
+            return
         self.log(f"    按 Esc 并准备第 {next_cycle} 轮。")
         self.controller.press_key("ESC", 70)
         self._sleep_interruptible(0.85)
+        if self.stop_event.is_set():
+            return
         probe = Step(
             action="tap_image",
             template="restart_challenge.png",
@@ -752,7 +854,14 @@ class Combat4CTask:
             offset_x=0,
             offset_y=0,
         )
-        x, y, score = self._find_image(probe)
+        try:
+            x, y, score = self._find_image(probe)
+        except RuntimeError:
+            if self.stop_event.is_set():
+                return
+            raise
+        if self.stop_event.is_set():
+            return
         self.log(f"    找到重新挑战按钮：({x}, {y})，相似度 {score:.3f}。")
         self.controller.tap(x, y)
         self._sleep_interruptible(3.0)
@@ -808,18 +917,26 @@ class Combat4CTask:
 
     @staticmethod
     def _boss_bar_track_score(screenshot: Path) -> float:
+        from boss_rain import boss_bar_present
+
         with Image.open(screenshot) as source:
-            image = np.asarray(source.convert("RGB")).astype(np.float32)
-        height, width = image.shape[:2]
-        titlebar_height = max(0, height - round(width * 9 / 16))
-        game_height = height - titlebar_height
-        top = titlebar_height + round(game_height * 0.035)
-        bottom = titlebar_height + round(game_height * 0.075)
-        left, right = round(width * 0.34), round(width * 0.66)
-        region = image[top:bottom, left:right]
-        if region.size == 0:
-            return 0.0
-        high = region.max(axis=2)
-        low = region.min(axis=2)
-        neutral_track = ((high - low) < 45) & (high > 85)
-        return float(neutral_track.mean(axis=1).max())
+            width, height = source.size
+            titlebar_height = max(0, height - round(width * 9 / 16))
+            game_height = height - titlebar_height
+            top_strip = source.crop((0, titlebar_height, width,
+                                     titlebar_height + round(game_height * .10)))
+            if boss_bar_present(top_strip, (width, game_height), require_secondary=False):
+                return 1.0
+            # A partially drained boss bar can have a dark track that blends into
+            # the background. Its remaining warm fill still starts at the same
+            # left edge and forms a thin, uninterrupted strip.
+            strip = np.asarray(top_strip.convert("RGB"), dtype=np.int16)
+            left, right = round(width * .351), round(width * .48)
+            top, bottom = round(game_height * .038), round(game_height * .075)
+            red, green, blue = np.moveaxis(strip[:, left:right], -1, 0)
+            warm = (red > 180) & (red > green * 1.16) & (green > blue * 1.25)
+            anchor = max(1, round(width * .015))
+            stable = (warm[:, :anchor].mean(axis=1) > .60) & (warm.mean(axis=1) > .80)
+            edges = np.flatnonzero(np.diff(np.r_[False, stable, False]))
+            return float(any(top <= start < bottom and game_height * .003 <= end-start <= game_height * .014
+                             for start, end in zip(edges[::2], edges[1::2])))

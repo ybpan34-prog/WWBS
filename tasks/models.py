@@ -10,6 +10,10 @@ class TaskNeedsReview(RuntimeError):
     """An incomplete task stopped safely; it must not be reported as success."""
 
 
+class TaskSafetyStop(TaskNeedsReview):
+    """A safety cutoff that must not automatically restart the task."""
+
+
 @dataclass
 class Step:
     action: str

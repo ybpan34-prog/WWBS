@@ -50,6 +50,31 @@ test('Upload, partial-name search, and download preserve the seed',async()=>{
   const downloaded=await (await handle(request('GET','?id='+item.id),store)).json();
   assert.equal(downloaded.item.seed,fixtures[0].seed);
 });
+test('Optional public author survives upload, browse, search and download',async()=>{
+  const store=new Store(), seed=fixtures[0].seed;
+  const health=await (await handle(request('GET','?health=1'),store)).json();
+  assert.equal(health.authorNames,true);
+  const upload=await handle(request('POST','',{seed,author:'  测试作者  '}),store);
+  assert.equal(upload.status,201);
+  const {item}=await upload.json();
+  assert.equal(item.author,'测试作者');
+  for (const query of ['', '?name='+encodeURIComponent('战斗')]) {
+    const result=await (await handle(request('GET',query),store)).json();
+    assert.equal(result.items[0].author,'测试作者');
+  }
+  const downloaded=await (await handle(request('GET','?id='+item.id),store)).json();
+  assert.equal(downloaded.item.author,'测试作者');
+  const duplicate=await (await handle(request('POST','',{seed,author:'他人'}),store)).json();
+  assert.equal(duplicate.item.author,'测试作者');
+});
+test('Invalid author cannot create a public record',async()=>{
+  const store=new Store();
+  for (const author of ['a'.repeat(25), 'two\nlines', 42]) {
+    const result=await handle(request('POST','',{seed:fixtures[0].seed,author}),store);
+    assert.equal(result.status,400);
+  }
+  assert.equal(store.values.size,0);
+});
 test('Duplicate uploads are idempotent and do not replace the original',async()=>{
   const store=new Store();
   await handle(request('POST','',{seed:fixtures[0].seed}),store);

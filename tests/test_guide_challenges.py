@@ -7,7 +7,8 @@ from unittest.mock import Mock, patch
 from PIL import Image, ImageOps
 
 from tasks.combat_4c_entrance import EntranceFrame
-from tasks.guide_challenges import FORGERY_ZONES, ForgeryChallenge, SCREENSHOT, _skip_target, forgery_category
+from tasks.guide_challenges import (FORGERY_ZONES, ForgeryChallenge, SCREENSHOT, _skip_target,
+                                    forgery_category, run_story_skip)
 from tasks.models import Step
 from tasks.runner import TaskRunner
 
@@ -25,7 +26,39 @@ class StoryTests(unittest.TestCase):
         self.assertEqual(_skip_target(frame(('跳过', 1000, 650)), False), (None, None))
         popup = frame(('是否跳过', 810, 460), ('确认', 1200, 680))
         self.assertEqual(_skip_target(popup, True), ('confirm', (1235, 691)))
+        self.assertEqual(_skip_target(popup, False), ('confirm', (1235, 691)))
         self.assertEqual(_skip_target(frame(('确认', 1200, 680)), True), (None, None))
+
+    def test_skip_and_confirmation_allow_small_ocr_jitter_on_fresh_frames(self):
+        runner = Mock(dry_run=False, stop_event=Event())
+        controller = runner.controller
+        controller.is_foreground.return_value = True
+        controller.tap.return_value = {"cancelled": False}
+        worker = Mock()
+        worker.recognize.side_effect = [
+            frame(('跳过', 75, 66)).lines,
+            frame(('跳过', 78, 70)).lines,
+            frame(('是否跳过', 810, 460), ('确定', 1200, 680)).lines,
+            frame(('是否跳过', 810, 460), ('确定', 1204, 684)).lines,
+        ]
+        sleeps = iter((False, False, False, True))
+
+        def wait(_latency):
+            if next(sleeps):
+                runner.stop_event.set()
+
+        runner._sleep_interruptible.side_effect = wait
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/"screen.png"
+            frame().image.save(path)
+            with patch("tasks.guide_challenges.SCREENSHOT", path), \
+                 patch("tasks.guide_challenges.WindowsOcr", return_value=worker), \
+                 patch("tasks.guide_challenges.time.monotonic", side_effect=[1, 2, 3, 4]):
+                run_story_skip(runner)
+        self.assertEqual(controller.screencap.call_count, 4)
+        self.assertEqual([call.args for call in controller.tap.call_args_list], [(113, 81), (1239, 695)])
+        self.assertTrue(all(call.kwargs["foreground_only"] for call in controller.tap.call_args_list))
+        worker.close.assert_called_once()
 
     def test_icon_only_skip_is_found_below_letterbox_and_ignores_right_side(self):
         template_path = Path(__file__).parents[1]/'templates/daily/story_skip_icon.png'

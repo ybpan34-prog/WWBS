@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import base64
+import ctypes
 import json
+from ctypes import wintypes
 import os
 import re
 import socket
 import urllib.error
 import urllib.request
 from collections import deque
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Callable
 from urllib.parse import urlsplit
 
@@ -119,6 +123,32 @@ def persona_fact_reply(message: str, character_name: str) -> AgentReply | None:
     return None
 
 
+class _DataBlob(ctypes.Structure):
+    _fields_ = [('length', wintypes.DWORD), ('data', ctypes.c_void_p)]
+
+
+def _dpapi(data: bytes, binding: bytes, *, decrypt: bool = False) -> bytes:
+    if os.name != 'nt':
+        raise OSError('保存 API Key 需要 Windows。')
+    payload = ctypes.create_string_buffer(data)
+    entropy = ctypes.create_string_buffer(binding)
+    source = _DataBlob(len(data), ctypes.addressof(payload))
+    context = _DataBlob(len(binding), ctypes.addressof(entropy))
+    result = _DataBlob()
+    crypt = ctypes.WinDLL('crypt32', use_last_error=True)
+    local_free = ctypes.windll.kernel32.LocalFree
+    local_free.argtypes = (ctypes.c_void_p,)
+    local_free.restype = ctypes.c_void_p
+    operation = crypt.CryptUnprotectData if decrypt else crypt.CryptProtectData
+    if not operation(ctypes.byref(source), None, ctypes.byref(context), None, None, 1,
+                     ctypes.byref(result)):  # CRYPTPROTECT_UI_FORBIDDEN
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return ctypes.string_at(result.data, result.length)
+    finally:
+        local_free(result.data)
+
+
 @dataclass(frozen=True)
 class LocalAgentConfig:
     enabled: bool = False
@@ -137,7 +167,7 @@ class LocalAgentConfig:
         if not isinstance(saved, dict):
             return cls()
         endpoint = str(saved.get("endpoint", cls.endpoint)).strip() or cls.endpoint
-        return cls(
+        config = cls(
             enabled=saved.get("enabled") is True,
             endpoint=endpoint,
             model=str(saved.get("model", "")).strip(),
@@ -145,13 +175,34 @@ class LocalAgentConfig:
             bridge_token=str(saved.get("bridge_token", "")).strip(),
         )
 
+        protected = saved.get("protected_api_key")
+        if config.provider in {"openai", "deepseek"} and isinstance(protected, str) and protected:
+            try:
+                cipher = base64.b64decode(protected, validate=True)
+                key = _dpapi(cipher, config._key_binding(), decrypt=True).decode("utf-8")
+            except (OSError, ValueError):
+                return config
+            return replace(config, api_key=key)
+        return config
+
+    def _key_binding(self) -> bytes:
+        return f"WWBS Agent API Key\n{self.provider}\n{service_base(self)}".encode("utf-8")
+
     def save(self, path: Path) -> None:
         saved = asdict(self)
-        saved.pop("api_key", None)  # Keys are session-only; never write plaintext credentials.
-        path.write_text(
-            json.dumps(saved, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        key = saved.pop("api_key")
+        if key and self.provider in {"openai", "deepseek"}:
+            cipher = _dpapi(key.encode("utf-8"), self._key_binding())
+            saved["protected_api_key"] = base64.b64encode(cipher).decode("ascii")
+        temp_path = None
+        try:
+            with NamedTemporaryFile(mode="w", dir=path.parent, encoding="utf-8", delete=False) as stream:
+                temp_path = Path(stream.name)
+                json.dump(saved, stream, ensure_ascii=False, indent=2)
+            temp_path.replace(path)
+        finally:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
 
 
 def service_base(config: LocalAgentConfig) -> str:

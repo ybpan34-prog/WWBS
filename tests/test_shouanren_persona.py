@@ -74,11 +74,13 @@ class ShouanrenPersonaTests(unittest.TestCase):
         ui._agent_chat_busy = False
         ui.cartethyia_agent_enabled = Mock()
         ui.cartethyia_agent_enabled.get.return_value = False
-        ui._ask_cartethyia_chat_message = Mock(return_value="我想你了")
+        ui._show_pet_chat_composer = Mock()
         ui._record_pet_chat = Mock()
         ui._pet_feedback = Mock()
         ui.pet_name = "守岸人"
         ui._open_cartethyia_chat()
+        ui._show_pet_chat_composer.assert_called_once()
+        self.assertTrue(ui._send_pet_chat_message("我想你了"))
         self.assertEqual(ui._record_pet_chat.call_count, 2)
         self.assertEqual(ui._pet_feedback.call_args.args[0], "waiting")
         self.assertIn("想", ui._pet_feedback.call_args.args[1])

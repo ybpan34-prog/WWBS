@@ -138,7 +138,13 @@ class DesktopPet:
         self.canvas.bind("<Double-Button-1>", self._interact)
         self.canvas.bind("<Button-3>", self._popup_menu)
 
-        self.menu = Menu(self.window, tearoff=False)
+        menu_colors = {}
+        if root.tk.call('tk', 'windowingsystem') == 'win32':
+            # The application has a global text color, while native menus use the OS palette.
+            menu_colors = dict(background='SystemMenu', foreground='SystemMenuText',
+                               activebackground='SystemHighlight', activeforeground='SystemHighlightText',
+                               disabledforeground='SystemGrayText')
+        self.menu = Menu(self.window, tearoff=False, **menu_colors)
         diagnose = self.commands.get("diagnose")
         if diagnose is not None:
             self.menu.add_command(label=f"{self.pet_name}帮我诊断", command=diagnose)
@@ -174,7 +180,7 @@ class DesktopPet:
             )
             self.menu.add_separator()
         self.menu.add_command(label="开启/关闭漫游", command=self.toggle_roaming)
-        size_menu = Menu(self.menu, tearoff=False)
+        size_menu = Menu(self.menu, tearoff=False, **menu_colors)
         for percent in (70, 85, 100, 115, 130, 150):
             command = self.commands.get(f"pet_size_{percent}")
             if command is not None:
