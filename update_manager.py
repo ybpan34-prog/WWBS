@@ -13,11 +13,11 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit
 
 from local_settings import SETTINGS
 from update_transfer import download_ranges
-from update_routes import relay_url
+from update_routes import check_download_url, fresh_url, github_open, release_api_url
 
 
 def create_update_work(target: Path) -> Path:
@@ -58,24 +58,15 @@ def refresh_release_asset(asset, tag, *, opener=urllib.request.urlopen, cancelle
 
 
 def download_asset(asset: dict, destination: Path, *, version: str, progress=lambda *_: None,
-                   cancelled=lambda: False, opener=urllib.request.urlopen, sleep=time.sleep,
+                   cancelled=lambda: False, opener=github_open, sleep=time.sleep,
                    refresh=None, cache_dir=None, status=lambda _text: None) -> dict:
     asset=dict(asset)
-    if opener is urllib.request.urlopen:
-        relay = relay_url(asset, version)
-        if relay:
-            asset['_wwbs_relay'] = relay
     errors = []
     restart=False
     ranges=True
-    relay_enabled = opener is urllib.request.urlopen or bool(asset.get('_wwbs_relay'))
     for attempt in range(3):
         if cancelled():
             raise InterruptedError('更新已取消，原程序未改动')
-        if relay_enabled:
-            relay = relay_url(asset, version)
-            if relay:
-                asset['_wwbs_relay'] = relay
         expected = int(asset.get('size') or 0)
         if expected < 0 or expected > 512*1024*1024:
             raise ValueError('安装包大小不符合预期')
@@ -85,11 +76,7 @@ def download_asset(asset: dict, destination: Path, *, version: str, progress=lam
             raise ValueError('安装包下载地址无效')
         if ranges:
             try:
-                parallel_asset=asset
-                api=urlsplit(str(asset.get('url','')))
-                if attempt == 1 and api.scheme == 'https' and api.hostname == 'api.github.com':
-                    parallel_asset=dict(asset, browser_download_url=asset['url'])
-                if download_ranges(parallel_asset, destination, version=version, progress=progress,
+                if download_ranges(asset, destination, version=version, progress=progress,
                         cancelled=cancelled, opener=opener, sleep=sleep,
                         cache_dir=cache_dir or destination.parent/'.wwbs-download-cache', status=status):
                     return asset
@@ -109,8 +96,9 @@ def download_asset(asset: dict, destination: Path, *, version: str, progress=lam
                         pass
                 sleep(.5*(attempt+1))
                 continue
-        query = parts.query+('&' if parts.query else '')+'wwbs_update='+str(time.time_ns())
-        url = urlunsplit((parts.scheme, parts.netloc, parts.path, query, ''))
+        # The release-asset API is a second official download entry point.
+        url = fresh_url((release_api_url(asset) if attempt == 1 else None) or base)
+        check_download_url(url)
         headers = {'User-Agent': 'wwbs/'+version, 'Cache-Control': 'no-cache',
                    'Accept': 'application/octet-stream', 'Accept-Encoding':'identity'}
         offset=destination.stat().st_size if attempt and destination.exists() and not restart else 0
@@ -118,12 +106,6 @@ def download_asset(asset: dict, destination: Path, *, version: str, progress=lam
             offset=0
         if offset:
             headers['Range']=f'bytes={offset}-'
-        # The release-asset API is a second official download entry point.
-        if attempt == 1 and asset.get('url'):
-            api = urlsplit(str(asset['url']))
-            if api.scheme == 'https' and api.hostname == 'api.github.com':
-                query=api.query+('&' if api.query else '')+'wwbs_update='+str(time.time_ns())
-                url = urlunsplit((api.scheme,api.netloc,api.path,query,''))
         request = urllib.request.Request(url, headers=headers)
         try:
             with opener(request, timeout=30) as response:

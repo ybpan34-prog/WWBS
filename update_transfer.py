@@ -10,13 +10,9 @@ import shutil
 import threading
 import time
 import urllib.request
-from urllib.parse import urlsplit
-
-from update_routes import DownloadRoutes
-
-
-class RangesUnavailable(RuntimeError):
-    pass
+from update_routes import (
+    DownloadRoutes, RangesUnavailable, check_download_url, check_range, fresh_url, release_api_url,
+)
 
 
 @contextmanager
@@ -41,13 +37,6 @@ def cache_lock(folder):
                 msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
             else:
                 fcntl.flock(stream, fcntl.LOCK_UN)
-
-
-def _range(response, start, end, size):
-    value = response.headers.get('Content-Range', '')
-    if (response.status != 206 or value != f'bytes {start}-{end}/{size}'
-            or response.headers.get('Content-Encoding', 'identity') != 'identity'):
-        raise RangesUnavailable('服务器未正确响应分段范围')
 
 
 def _verified(path, digest, size):
@@ -93,26 +82,14 @@ def _download(asset, destination, size, checksum, folder, version,
                'Accept-Encoding':'identity', 'Cache-Control':'no-cache'}
     # Resolve once. Every worker uses the same immutable signed asset URL, so a
     # release replaced during the transfer cannot silently mix multiple builds.
-    status('正在连接官方下载服务器…')
-    base = asset['browser_download_url']
-    url = base+('&' if '?' in base else '?')+'wwbs_update='+str(time.time_ns())
-    routes = None
-    if asset.get('_wwbs_relay'):
-        routes = DownloadRoutes([url, asset['_wwbs_relay']], headers, size, opener, cancelled, status)
-        direct = routes.select()
-    else:
-        request = urllib.request.Request(url, headers=dict(headers, Range='bytes=0-0'))
-        try:
-            with opener(request, timeout=8) as response:
-                _range(response, 0, 0, size)
-                direct = response.geturl()
-                parts = urlsplit(direct)
-                if parts.scheme != 'https' or parts.hostname not in {
-                        'github.com', 'api.github.com', 'release-assets.githubusercontent.com',
-                        'objects.githubusercontent.com'}:
-                    raise ValueError('更新包重定向地址不是GitHub官方地址')
-        except RangesUnavailable:
-            return False
+    urls = [fresh_url(asset['browser_download_url'])]
+    if api := release_api_url(asset):
+        urls.append(fresh_url(api))
+    routes = DownloadRoutes(urls, headers, size, opener, cancelled, status)
+    try:
+        routes.select()
+    except RangesUnavailable:
+        return False
     boundaries = [(size*i//4, size*(i+1)//4-1) for i in range(4)]
     paths = [folder/f'part-{index}' for index in range(4)]
     counts = []
@@ -135,11 +112,12 @@ def _download(asset, destination, size, checksum, folder, version,
                     return
                 offset = counts[index]
                 chunk_end = min(end, start+offset+4*1024*1024-1)
-                selected = routes.current if routes else direct
+                selected, generation = routes.route()
                 request = urllib.request.Request(selected, headers=dict(headers, Range=f'bytes={start+offset}-{chunk_end}'))
                 try:
                     with opener(request, timeout=8) as response:
-                        _range(response, start+offset, chunk_end, size)
+                        check_download_url(response.geturl())
+                        check_range(response, start+offset, chunk_end, size)
                         connected, received = time.monotonic(), 0
                         with paths[index].open('ab') as output:
                             while start+counts[index] <= chunk_end:
@@ -157,19 +135,21 @@ def _download(asset, destination, size, checksum, folder, version,
                                     counts[index] += len(data)
                                     progress(sum(counts), size)
                                 elapsed = time.monotonic()-connected
-                                if routes and elapsed >= 3 and received/elapsed < 32*1024 and attempt < 2:
-                                    routes.switch(selected)
+                                if (start+counts[index] <= chunk_end and attempt < 2
+                                        and elapsed >= 5 and received/elapsed < 64*1024
+                                        and routes.switch(generation)):
                                     raise OSError('当前连接过慢，续传剩余分段')
                     break
                 except RangesUnavailable:
+                    if attempt < 2 and routes.switch(generation):
+                        continue
                     abort.set()
                     with lock:
                         errors.append(RangesUnavailable('服务器未支持分段，切换普通下载'))
                     return
                 except (OSError, ValueError, http.client.HTTPException) as exc:
-                    if routes:
-                        routes.switch(selected)
                     if attempt < 2 and not cancelled() and not abort.is_set():
+                        routes.switch(generation)
                         sleep(.3*(attempt+1))
                         continue
                     abort.set()

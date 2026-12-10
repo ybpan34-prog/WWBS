@@ -7,7 +7,7 @@ import urllib.request
 
 from combat_seed import decode_seed
 
-SERVICE_URL = 'https://wwbs-seed-library.netlify.app/.netlify/functions/seeds'
+SERVICE_URL = 'https://wwbs-seed-library-gaby.netlify.app/.netlify/functions/seeds'
 MAX_RESPONSE_BYTES = 1024*1024
 MAX_AUTHOR_LENGTH = 24
 AUTHOR_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")

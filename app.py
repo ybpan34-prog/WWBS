@@ -116,7 +116,7 @@ TEMPLATES_DIR = APP_DIR / "templates"
 DEFAULT_GROUP_KEY = "default"
 APP_ICON = APP_DIR / "wwbs.ico"
 APP_VERSION = "1.6.7"
-APP_BUILD = 1
+APP_BUILD = 2
 FREE_NOTICE = "B站作者：屑饼干吃腻了，本工具完全免费，请勿付费购买，谨防诈骗"
 COMBAT_PRESETS_CONFIG = (Path(sys.executable).resolve().parent
                          if getattr(sys, "frozen", False) else APP_DIR) / "combat-presets.json"
@@ -1076,7 +1076,7 @@ class App:
         self._shouanren = (xiuan_persona.Persona(USER_SETTINGS_DIR / xiuan_persona.STATE_FILE)
                           if self.pet_id == "xiuan" else None)
         self.appearance_mode, palette = theme_palette(
-            self.theme_id, self._read_ui_preferences().get("appearance_mode"))
+            self.theme_id, self._load_appearance_preference())
         COLORS.update(palette)
         self.root.title(f"wwbs {APP_VERSION}（构建 {APP_BUILD}）")
         self._app_icon_photo = None
@@ -2797,9 +2797,36 @@ class App:
             return {}
         return saved if isinstance(saved, dict) else {}
 
+    @staticmethod
+    def _load_appearance_preference() -> str | None:
+        # Keep a copy in theme-settings.json as well as ui-settings.json. The
+        # theme file is part of the established settings migration path and is
+        # less likely to be omitted by older installs or portable updates.
+        for path in (UI_CONFIG, THEME_CONFIG):
+            try:
+                saved = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError, json.JSONDecodeError):
+                continue
+            if isinstance(saved, dict) and saved.get("appearance_mode") in ("light", "dark"):
+                return saved["appearance_mode"]
+        return None
+
+    @staticmethod
+    def _save_theme_appearance_preference(mode: str) -> None:
+        try:
+            settings = json.loads(THEME_CONFIG.read_text(encoding="utf-8"))
+        except (OSError, ValueError, json.JSONDecodeError):
+            settings = {}
+        if not isinstance(settings, dict):
+            settings = {}
+        settings["appearance_mode"] = mode
+        THEME_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+        THEME_CONFIG.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
+
     def _save_ui_preferences(self, **changes):
         settings = self._read_ui_preferences()
         settings.update(changes)
+        UI_CONFIG.parent.mkdir(parents=True, exist_ok=True)
         UI_CONFIG.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def _save_start_action_order(self) -> None:
@@ -3168,10 +3195,17 @@ class App:
         self._appearance_button.configure(text=self._appearance_button_text())
         if hasattr(self, "theme_banner"):
             self._render_theme_banner()
+        errors = []
         try:
             self._save_ui_preferences(appearance_mode=mode)
         except OSError as exc:
-            self._log(f"保存浅色／深色设置失败：{exc}")
+            errors.append(str(exc))
+        try:
+            self._save_theme_appearance_preference(mode)
+        except OSError as exc:
+            errors.append(str(exc))
+        if errors:
+            self._log(f"保存浅色／深色设置失败：{'；'.join(errors)}")
 
     def _recolor_widgets(self, widget, previous) -> None:
         replacements = {color: COLORS[key] for key, color in previous.items()}
@@ -5479,13 +5513,18 @@ class App:
         if theme_id == self.theme_id and bound_pet_id == self.pet_id:
             messagebox.showinfo("主题", "已经在使用这个主题了。", parent=self.root)
             return
+        theme_settings = {}
+        try:
+            existing = json.loads(THEME_CONFIG.read_text(encoding="utf-8"))
+            if isinstance(existing, dict):
+                theme_settings.update(existing)
+        except (OSError, ValueError, json.JSONDecodeError):
+            pass
+        theme_settings.update({"theme": theme_id, "explicit": True, "source": "theme-picker"})
+        if getattr(self, "appearance_mode", None) in ("light", "dark"):
+            theme_settings["appearance_mode"] = self.appearance_mode
         THEME_CONFIG.write_text(
-            json.dumps(
-                {"theme": theme_id, "explicit": True, "source": "theme-picker"},
-                ensure_ascii=False,
-            ),
-            encoding="utf-8",
-        )
+            json.dumps(theme_settings, ensure_ascii=False), encoding="utf-8")
         if theme_id in PET_DEFINITIONS:
             PET_CONFIG.write_text(json.dumps({"pet": bound_pet_id}, ensure_ascii=False), encoding="utf-8")
         display_name = THEME_DEFINITIONS.get(theme_id, {}).get("name", "原版简约主题")

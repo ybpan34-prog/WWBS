@@ -156,6 +156,42 @@ class ThemePetBindingTests(unittest.TestCase):
             ):
                 self.assertEqual(App._load_theme_preference(), "jingran")
 
+    def test_appearance_mode_survives_restart_and_theme_settings_migration(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            ui_config = Path(directory) / "ui-settings.json"
+            theme_config = Path(directory) / "theme-settings.json"
+            theme_config.write_text(
+                json.dumps({"theme": "cartethyia", "explicit": True, "source": "theme-picker"}),
+                encoding="utf-8",
+            )
+            with (
+                patch.object(app_module, "UI_CONFIG", ui_config),
+                patch.object(app_module, "THEME_CONFIG", theme_config),
+            ):
+                instance = App.__new__(App)
+                instance._save_ui_preferences(appearance_mode="dark")
+                App._save_theme_appearance_preference("dark")
+
+                # Re-read from disk as a fresh process would. The selected
+                # mode must override this theme's light default.
+                restored_mode = App._load_appearance_preference()
+                actual_mode, _ = app_module.theme_palette("cartethyia", restored_mode)
+                self.assertEqual(actual_mode, "dark")
+                self.assertEqual(json.loads(theme_config.read_text(encoding="utf-8"))["theme"], "cartethyia")
+
+    def test_appearance_mode_restores_from_theme_settings_when_ui_settings_lacks_it(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            ui_config = Path(directory) / "ui-settings.json"
+            theme_config = Path(directory) / "theme-settings.json"
+            ui_config.write_text(json.dumps({"skip_4c_absorb": True}), encoding="utf-8")
+            theme_config.write_text(json.dumps({"theme": "cartethyia", "appearance_mode": "dark"}),
+                                    encoding="utf-8")
+            with (
+                patch.object(app_module, "UI_CONFIG", ui_config),
+                patch.object(app_module, "THEME_CONFIG", theme_config),
+            ):
+                self.assertEqual(App._load_appearance_preference(), "dark")
+
 
 if __name__ == "__main__":
     unittest.main()

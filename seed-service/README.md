@@ -1,6 +1,6 @@
 # WWBS 在线种子库
 
-公开接口：`https://wwbs-seed-library.netlify.app/.netlify/functions/seeds`
+公开接口：`https://wwbs-seed-library-gaby.netlify.app/.netlify/functions/seeds`
 
 软件上传当前生成的战斗轴种子及选填的公开作者名称。服务校验 WWBS4 至 WWBS8 格式、名称长度、校验码、角色顺序、驻场时间与模块参数后保存，种子为公开共享内容。WWBS8 支持声骸按次数施放。旧格式继续沿用各自的模块索引与参数。
 
@@ -15,15 +15,15 @@
 
 ## 维护
 
-在本目录执行 `npm ci` 和 `npm test`。部署使用Netlify CLI，项目ID：`157c28f8-ec69-49f9-b68b-26fe4e5ddcc1`。
+在本目录执行 `npm ci` 和 `npm test`。部署使用Netlify CLI，项目ID：`bebb5607-61ee-447d-91f1-ce71258b9b4e`。
 
-预览：`npx netlify deploy --site 157c28f8-ec69-49f9-b68b-26fe4e5ddcc1 --build`。
+预览：`npx netlify deploy --site bebb5607-61ee-447d-91f1-ce71258b9b4e --build`。
 
-发布：`npx netlify deploy --site 157c28f8-ec69-49f9-b68b-26fe4e5ddcc1 --build --prod`。
+发布：`npx netlify deploy --site bebb5607-61ee-447d-91f1-ce71258b9b4e --build --prod`。
 
 `.netlify`目录和部署授权不提交到源码。生产使用固定存储名，不在预览部署中写入测试数据；单元检查使用内存存储。
 
 
-## 安装包下载中转
+## 安装包下载
 
-`GET /.netlify/functions/update-download?tag=v1.5.6&id=资源ID&size=总字节数&sha256=官方校验码`，必须提供严格的`Range: bytes=开始-结束`，每段最多4MB。只读取固定WWBS仓库中的正式版本安装包，拒绝任意上游URL。桌面客户端直接从GitHub获取资源身份与SHA256，比较下载线路后使用中转或直连；中转不提供更新元数据、不决定安装包是否可信，客户端合并后仍核对官方SHA256。中转不接收本地设置。避免每段重复消耗GitHub匿名元数据API额度。
+旧的 `/.netlify/functions/update-download` 入口已在本版本停用。安装包由 [GitHub Releases](https://github.com/ybpan34-prog/WWBS/releases) 提供。
