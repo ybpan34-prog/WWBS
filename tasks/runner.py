@@ -259,7 +259,15 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
             run_story_skip(self)
         elif step.action == "second_solaris":
             from tasks.second_solaris import run_second_solaris
-            run_second_solaris(self)
+            while not self.stop_event.is_set():
+                try:
+                    run_second_solaris(self)
+                    break
+                except Exception as exc:
+                    if self.stop_event.is_set():
+                        break
+                    self.log(f"    第二索拉运行出错：{exc}。将从当前画面自动重跑，按停止快捷键可取消。")
+                    self.stop_event.wait(0.5)
         elif step.action == "wuwu_post":
             from tasks.wuwu_post import run_wuwu_post
             run_wuwu_post(self)

@@ -88,6 +88,8 @@ class TaskRunner:
             self.controller.tap(step.x, step.y)
             self._sleep_click_interval(step.seconds)
         elif step.action == "tap_image":
+            if step.template == "menu1.png" and not self.dry_run and self._start_weekly_with_save():
+                return
             x, y, score = self._find_image(step)
             self.log(f"    找到模板 {step.template}: ({x}, {y}) 相似度 {score:.3f}")
             if self.dry_run:
@@ -495,11 +497,49 @@ class TaskRunner:
             )
             if match is not None:
                 return match
+            if template_name == "menu1.png":
+                saved = self._find_weekly_saved_button(screenshot, width, height)
+                if saved is not None:
+                    return saved
             attempt += 1
             self._sleep_interruptible(0.12)
         if self.stop_event.is_set():
             raise RuntimeError("一键日常已停止。")
         raise RuntimeError(f"等待界面元素超时：{template_name}")
+
+    def _find_weekly_saved_button(self, screenshot, width, height, *, dialog=False):
+        names = ("saved_new_game.png",) if dialog else ("saved_continue.png", "saved_continue_native.png")
+        bounds = (.25, .59, .46, .71) if dialog else (.79, .88, .96, .98)
+        region = tuple(round(value * size) for value, size in zip(bounds, (width, height, width, height)))
+        for name in names:
+            match = self._find_daily_template(name, threshold=.88, region=region,
+                                              scales=[width / 1920], screenshot=screenshot)
+            if match is not None:
+                return match
+        return None
+
+    def _start_weekly_with_save(self) -> bool:
+        screenshot, width, height = self._capture_size()
+        saved = self._find_weekly_saved_button(screenshot, width, height)
+        if saved is None:
+            return False
+        if self.stop_event.is_set():
+            return True
+        self.log("    检测到周常存档，点击继续游戏。")
+        self.controller.tap(*saved.center)
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline and not self.stop_event.is_set():
+            screenshot, width, height = self._capture_size()
+            new_game = self._find_weekly_saved_button(screenshot, width, height, dialog=True)
+            if new_game is not None and not self.stop_event.is_set():
+                self.log("    已识别存档弹窗，点击新游戏。")
+                self.controller.tap(*new_game.center)
+                self._sleep_click_interval(.15)
+                return True
+            self._sleep_interruptible(.12)
+        if self.stop_event.is_set():
+            return True
+        raise RuntimeError("周常点击继续游戏后，未识别到存档弹窗的「新游戏」。")
 
 
     @staticmethod

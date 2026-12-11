@@ -115,8 +115,8 @@ DEFAULT_CONFIG = USER_SETTINGS_DIR / "weekly_tasks.json"
 TEMPLATES_DIR = APP_DIR / "templates"
 DEFAULT_GROUP_KEY = "default"
 APP_ICON = APP_DIR / "wwbs.ico"
-APP_VERSION = "1.6.7"
-APP_BUILD = 2
+APP_VERSION = "1.6.8"
+APP_BUILD = 1
 FREE_NOTICE = "B站作者：屑饼干吃腻了，本工具完全免费，请勿付费购买，谨防诈骗"
 COMBAT_PRESETS_CONFIG = (Path(sys.executable).resolve().parent
                          if getattr(sys, "frozen", False) else APP_DIR) / "combat-presets.json"
@@ -212,6 +212,7 @@ UPDATE_NOTICE = """v1.3.5 更新内容
 2. 请将游戏窗口调整为 1920*1080p 或等比例缩放。
 3. 请先完成周本的新手教程，并将速度调整至 MAX。"""
 UPDATE_HISTORY = [
+    ('v1.6.8', (APP_DIR / 'release-notes-v1.6.8.md').read_text(encoding='utf-8').strip()),
     ('v1.6.7', (APP_DIR / 'release-notes-v1.6.7.md').read_text(encoding='utf-8').strip()),
     ('v1.6.6', (APP_DIR / 'release-notes-v1.6.6.md').read_text(encoding='utf-8').strip()),
     ('v1.6.5', '### 构建 1\n\n- 快捷任务新增「第二索拉：未名之梦」，推进学院日程并领取限时奖励。\n- 学院商店按可用学院徽记选择低价商品，支持从活动页或已有进度继续。\n- 学年总结支持右上角跳过，守岸人后日谈提示可自动确认。\n- 验收目标为限时奖励 14/14 和「第二索拉毕业季」印章。\n\n### 构建 2\n\n- 修复一键日常从终端进入索拉指南时的识别顺序，并延长页面复核时间。\n- 任务运行时自动隐藏桌宠，任务结束后恢复。原来隐藏的桌宠保持隐藏。\n\n### 构建 3\n\n- 「深塔挑战」更名为「自动战斗」，新增指定快捷任务和自动战斗快捷键，三组快捷键均可自定义。\n- 战斗排轴模块之间加入默认 0.3 秒间隔，旧排轴无需修改。\n- 移除「周常拿满星声」快捷任务。\n- 修复任务结束时桌宠提示丢失、日常失败误报周常和旧排轴缺少驻场时间时的报错。\n\n### 构建 4\n\n- 程序内更新公告累计显示 1.6.5 各构建的变更。\n\n### 构建 5\n\n- 第二索拉等待特别委托引导结束，再继续学院地图流程。\n- 修复回家未推进及「黑暗沉重的秘密」选项卡住。\n- 任务首次遇到运行异常时自动重试，15 秒内再次异常则停止。\n\n### 构建 6\n\n- 修复学院剧情单句推进点击位置，并扩大台词变化的识别范围。\n- 修复「第二索拉：未名之梦」新档反复点击锁定选项的问题。'),
@@ -3190,11 +3191,7 @@ class App:
         previous = COLORS.copy()
         self.appearance_mode, palette = theme_palette(self.theme_id, mode)
         COLORS.update(palette)
-        self._setup_style()
-        self._recolor_widgets(self.root, previous)
         self._appearance_button.configure(text=self._appearance_button_text())
-        if hasattr(self, "theme_banner"):
-            self._render_theme_banner()
         errors = []
         try:
             self._save_ui_preferences(appearance_mode=mode)
@@ -3206,6 +3203,10 @@ class App:
             errors.append(str(exc))
         if errors:
             self._log(f"保存浅色／深色设置失败：{'；'.join(errors)}")
+        self._setup_style()
+        self._recolor_widgets(self.root, previous)
+        if hasattr(self, "theme_banner"):
+            self._render_theme_banner()
 
     def _recolor_widgets(self, widget, previous) -> None:
         replacements = {color: COLORS[key] for key, color in previous.items()}
@@ -6395,20 +6396,23 @@ class App:
             messagebox.showerror("无法打开链接", f"请检查默认浏览器设置。\n\n{exc}", parent=self.root)
 
     def _show_update_history(self) -> None:
-        window = Toplevel(self.root)
+        window = Toplevel(self.root, bg=COLORS["app_bg"])
         window.title("wwbs 更新公告")
         window.geometry("720x560")
         window.minsize(560, 400)
         window.transient(self.root)
 
-        container = Frame(window, padx=16, pady=16)
+        container = Frame(window, padx=16, pady=16, bg=COLORS["app_bg"])
         container.pack(fill=BOTH, expand=True)
-        Label(container, text="更新公告记录", font=(FONT_FAMILY, 14, "bold")).pack(anchor="w", pady=(0, 10))
+        Label(container, text="更新公告记录", font=(FONT_FAMILY, 14, "bold"),
+              bg=COLORS["app_bg"], fg=COLORS["text"]).pack(anchor="w", pady=(0, 10))
 
         text_shell, text_frame = self._rounded_panel(container, color=COLORS['panel'])
         text_shell.pack(fill=BOTH, expand=True)
         scrollbar = self._thin_scrollbar(text_frame, orient="vertical")
-        history_text = Text(text_frame, wrap="word", font=(FONT_FAMILY, 10), yscrollcommand=scrollbar.set)
+        history_text = Text(text_frame, wrap="word", font=(FONT_FAMILY, 10),
+                            bg=COLORS["panel"], fg=COLORS["text"],
+                            yscrollcommand=scrollbar.set)
         scrollbar.config(command=history_text.yview)
         scrollbar.pack(side=RIGHT, fill="y")
         history_text.pack(side=LEFT, fill=BOTH, expand=True)

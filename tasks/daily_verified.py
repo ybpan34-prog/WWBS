@@ -5,7 +5,7 @@ import time
 import numpy as np
 from PIL import Image
 
-from tasks.daily_154 import (Daily154Navigation, DAILY_ZONE_BUTTON_Y_OFFSETS)
+from tasks.daily_154 import (Daily154Navigation, DAILY_ZONE_BUTTON_Y_OFFSETS, DAILY_ZONE_TEMPLATES)
 from tasks.daily_activity import claimable_activity_chest
 from tasks.daily_checks import DailyStepChecks
 from tasks.daily_radio import DailyRadioVision
@@ -246,12 +246,14 @@ class VerifiedDailyNavigation(Daily154Navigation):
             return not self.stop_event.is_set()
         return self._tap(point)
 
-    def _locate_zone_row(self, path, template, width, height):
+    def _locate_zone_row(self, path, template, width, height, *, title_only=False):
         if template in DAILY_ZONE_BUTTON_Y_OFFSETS:
             result = self._find_new_daily_zone(path, template)
             if result is None:
                 return None, None
             title, button = result
+            if title_only:
+                return title, None
             point = button.center if button and height*.20 < button.center[1] < height*.94 else None
             return title, point
 
@@ -265,8 +267,8 @@ class VerifiedDailyNavigation(Daily154Navigation):
             template_crop=(6, 18, 304 if numbered else 201, 58),
             scales=[base, base*.97, base*1.03],
             region=(round(width*.36), round(height*.16), round(width*.71), round(height*.92)))
-        if title is None:
-            return None, None
+        if title is None or title_only:
+            return title, None
         y = title.center[1]
         # The button is commonly lower than the title, within the same card.
         # Restrict both the search and the accepted click to that card's span.
@@ -600,6 +602,12 @@ class VerifiedDailyNavigation(Daily154Navigation):
         reversed_search = False
         stationary = 0
         partial_attempts = 0
+        zone_order = tuple(DAILY_ZONE_TEMPLATES.values())
+        target_index = zone_order.index(zone_template) if zone_template in zone_order else -1
+        fast_search = target_index >= 5
+        fine_search = False
+        anchors = sorted((index for index in range(len(zone_order)) if index != target_index),
+                         key=lambda index: abs(index - target_index))
         for _ in range(40):
             if self.stop_event.is_set():
                 return False
@@ -636,7 +644,20 @@ class VerifiedDailyNavigation(Daily154Navigation):
                     search_direction = 1
                     reversed_search = True
                     stationary = 0
-                scroll = 120*search_direction
+                    fine_search = True
+                elif fast_search:
+                    for index in anchors:
+                        anchor, _ = self._locate_zone_row(
+                            screenshot, zone_order[index], width, height, title_only=True)
+                        if anchor is None:
+                            continue
+                        distance = target_index - index
+                        direction = -1 if distance > 0 else 1
+                        fine_search |= abs(distance) <= 2 or direction != search_direction
+                        search_direction = direction
+                        break
+                step = 120 if fine_search else 480 if fast_search else 240
+                scroll = step * search_direction
             x, y = round(width*.91), round(height*.60)
             if hasattr(self.controller, 'screenshot_to_client'):
                 x, y = self.controller.screenshot_to_client(x, y)
