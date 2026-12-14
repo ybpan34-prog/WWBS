@@ -6,10 +6,12 @@ from PIL import Image
 
 from image_matcher import TemplateMatcher
 from tasks.weekly_board import board_ready
+from tasks.weekly_clicks import weekly_template_crop, WeeklyTarget, weekly_target_clickable
 
 
 def _button(path, name, region, threshold=.93):
     matcher = TemplateMatcher(Path(__file__).resolve().parents[1]/'templates/weekly150')
+    matcher.accelerate_matching = True
     with Image.open(path) as image:
         width, height = image.size
     box = tuple(round(value*(width if i % 2 == 0 else height)) for i, value in enumerate(region))
@@ -35,8 +37,29 @@ def restart_match(path):
     return match
 
 
+def next_day_match(path, threshold=.82):
+    """Check the orange caption independently of the changing board behind it."""
+    matcher = TemplateMatcher(Path(__file__).resolve().parents[1]/'templates/weekly150')
+    matcher.accelerate_matching = True
+    name = 'menu3.png'
+    crop = weekly_template_crop(name, matcher.templates_dir)
+    with Image.open(path) as image:
+        width, height = image.size
+    match = matcher.find_fast(path, name, threshold, scale=width/1920,
+                              region=(round(width*.71), round(height*.69), width, height),
+                              template_crop=crop)
+    target = WeeklyTarget.read(path, name, match, matcher.templates_dir, crop)
+    if not weekly_target_clickable(target, match.score) or not board_ready(path):
+        raise RuntimeError('进入下一天按钮被遮挡或棋盘尚未就绪。')
+    return match
+
+
 def round_entry(path):
-    if board_ready(path):
+    try:
+        next_day_match(path)
+    except RuntimeError:
+        pass
+    else:
         return 'menu3.png'
     for name, region in (('menu2.png', (.25, .30, .75, .78)),
                          ('menu4.png', (.25, .30, .92, .95))):

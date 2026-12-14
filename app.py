@@ -16,6 +16,7 @@ import threading
 import time
 import urllib.request
 import webbrowser
+from urllib.parse import quote
 import zipfile
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -115,7 +116,7 @@ DEFAULT_CONFIG = USER_SETTINGS_DIR / "weekly_tasks.json"
 TEMPLATES_DIR = APP_DIR / "templates"
 DEFAULT_GROUP_KEY = "default"
 APP_ICON = APP_DIR / "wwbs.ico"
-APP_VERSION = "1.6.8"
+APP_VERSION = "1.6.9"
 APP_BUILD = 1
 FREE_NOTICE = "B站作者：屑饼干吃腻了，本工具完全免费，请勿付费购买，谨防诈骗"
 COMBAT_PRESETS_CONFIG = (Path(sys.executable).resolve().parent
@@ -212,6 +213,7 @@ UPDATE_NOTICE = """v1.3.5 更新内容
 2. 请将游戏窗口调整为 1920*1080p 或等比例缩放。
 3. 请先完成周本的新手教程，并将速度调整至 MAX。"""
 UPDATE_HISTORY = [
+    ('v1.6.9', (APP_DIR / 'release-notes-v1.6.9.md').read_text(encoding='utf-8').strip()),
     ('v1.6.8', (APP_DIR / 'release-notes-v1.6.8.md').read_text(encoding='utf-8').strip()),
     ('v1.6.7', (APP_DIR / 'release-notes-v1.6.7.md').read_text(encoding='utf-8').strip()),
     ('v1.6.6', (APP_DIR / 'release-notes-v1.6.6.md').read_text(encoding='utf-8').strip()),
@@ -1269,6 +1271,7 @@ class App:
             self.root.after(300, self._show_startup_notice_once)
         if getattr(sys, 'frozen', False) and not os.environ.get('WWBS_UPDATE_READY'):
             self.root.after(1200, self._startup_detect_local_settings)
+            self.root.after(2500, lambda: self._check_for_updates(automatic=True))
 
     def _schedule_cli_task(self) -> bool:
         request = getattr(self, '_cli_run_request', None)
@@ -2170,6 +2173,7 @@ class App:
             self.root, padding=9, color=COLORS["panel"], outer_color=COLORS["app_bg"])
         summary_shell.pack(side=TOP, fill=X, padx=24, pady=(0, 10))
         summary.configure(padx=16)
+        self._rounded_button(summary, "桌面分身", self._open_desktop_clone, width=94).pack(side=RIGHT)
         Label(summary, text="●", fg=COLORS["primary"], bg=COLORS["panel"]).pack(side=LEFT)
         Label(summary, textvariable=self.device_status, fg=COLORS["text"],
               bg=COLORS["panel"]).pack(side=LEFT, padx=(4, 22))
@@ -6175,7 +6179,17 @@ class App:
             Label(row, text=label, width=17, anchor="w", bg=COLORS["panel_alt"]).pack(side=LEFT)
             field = StringVar(master=self.root, value=value)
             self._task_hotkey_fields.append(field)
-            Entry(row, textvariable=field, width=20).pack(side=LEFT)
+            entry = Entry(row, textvariable=field, width=24, state="readonly", cursor="hand2",
+                          readonlybackground=COLORS["panel"], fg=COLORS["text"])
+            entry.pack(side=LEFT)
+            index = len(self._task_hotkey_fields) - 1
+            entry.bind("<Button-1>", lambda e, i=index: self._record_hotkey(e.widget, i))
+            entry.bind("<KeyPress>", self._capture_hotkey)
+            entry.bind("<KeyRelease>", self._release_hotkey)
+            for event in ("<FocusOut>", "<Unmap>", "<Destroy>"):
+                entry.bind(event, lambda e: self._cancel_hotkey(e.widget))
+        Label(box, text="点击后按下快捷键，松开自动保存，Esc 取消。", fg=COLORS["muted"],
+              bg=COLORS["panel_alt"]).pack(anchor="w", pady=(5, 0))
         tasks = getattr(self, "_quick_task_commands", {})
         self._task_hotkey_choices = {title: key for key, (title, _) in tasks.items()}
         if self._task_hotkey_target not in tasks:
@@ -6184,14 +6198,68 @@ class App:
         self._task_hotkey_selection = ttk.Combobox(box, state="readonly", values=tuple(self._task_hotkey_choices))
         self._task_hotkey_selection.set(current)
         self._task_hotkey_selection.pack(anchor="w", pady=6)
-        self._ui_button(box, text="保存快捷键", command=self._save_task_hotkeys).pack(anchor="w")
+        self._task_hotkey_selection.bind("<<ComboboxSelected>>", lambda e: self._save_task_hotkeys())
+        self._task_hotkey_selection.bind("<ButtonPress-1>", lambda e: self._cancel_hotkey(), add="+")
 
-    def _save_task_hotkeys(self):
+    def _record_hotkey(self, widget, index):
+        self._cancel_hotkey()
+        widget.focus_set()
+        self._recording_hotkey = (widget, index)
+        self._recorded_key = None
+        self._task_hotkey_fields[index].set("请按下快捷键…")
+        return "break"
+
+    def _cancel_hotkey(self, widget=None):
+        recording = getattr(self, "_recording_hotkey", None)
+        if recording and (widget is None or widget == recording[0]):
+            index = recording[1]
+            self._recording_hotkey = None
+            self._task_hotkey_fields[index].set(self._task_hotkey_labels[index])
+
+    def _capture_hotkey(self, event):
+        recording = getattr(self, "_recording_hotkey", None)
+        if not recording or event.widget != recording[0]:
+            return
+        if event.keycode == 0x1B:
+            self._cancel_hotkey()
+            return "break"
+        if self._recorded_key is not None:
+            return "break"
+        down = ctypes.windll.user32.GetKeyState
+        parts = [name.title() for name, (_, vk) in HOTKEY_MODIFIERS.items()
+                 if down(vk) & 0x8000 or (vk == 0x5B and down(0x5C) & 0x8000)]
+        key = next((name for name, vk in HOTKEY_KEYS.items() if vk == event.keycode), None)
+        if key:
+            parts.append(key)
+            self._recorded_key = event.keycode
+        self._task_hotkey_fields[recording[1]].set(" + ".join(parts) or "请按字母、数字或功能键")
+        return "break"
+
+    def _release_hotkey(self, event):
+        recording = getattr(self, "_recording_hotkey", None)
+        if not recording or event.widget != recording[0]:
+            return
+        if self._recorded_key == event.keycode:
+            index = recording[1]
+            try:
+                self._save_task_hotkeys(index)
+            finally:
+                self._cancel_hotkey(event.widget)
+        elif self._recorded_key is None:
+            self._task_hotkey_fields[recording[1]].set("请按下快捷键…")
+        return "break"
+
+    def _save_task_hotkeys(self, changed=None):
         labels = tuple(field.get().strip() for field in self._task_hotkey_fields)
         try:
             bindings = tuple(map(parse_task_hotkey, labels))
             if len(set(bindings)) != len(bindings):
                 raise ValueError("三个快捷键不能使用同一组合。")
+            if changed is not None and bindings[changed] != self._task_hotkey_bindings[changed]:
+                user32 = ctypes.windll.user32
+                if not user32.RegisterHotKey(None, STOP_HOTKEY_ID + 4, *bindings[changed]):
+                    raise ValueError(f"{labels[changed]} 已被占用或被系统保留，请换一个快捷键。")
+                user32.UnregisterHotKey(None, STOP_HOTKEY_ID + 4)
             target = self._task_hotkey_choices.get(self._task_hotkey_selection.get())
             if target is None:
                 raise ValueError("请在下拉框中选择要运行的快捷任务。")
@@ -6223,12 +6291,13 @@ class App:
             message = wintypes.MSG()
             try:
                 while not self._hotkey_shutdown.is_set():
-                    if bindings != self._task_hotkey_bindings:
+                    desired = () if getattr(self, "_recording_hotkey", None) else self._task_hotkey_bindings
+                    if bindings != desired:
                         for index in registered:
                             user32.UnregisterHotKey(None, STOP_HOTKEY_ID + index)
                         while user32.PeekMessageW(ctypes.byref(message), None, WM_HOTKEY, WM_HOTKEY, 1):
                             pass
-                        bindings = self._task_hotkey_bindings
+                        bindings = desired
                         registered = {
                             index for index, (mods, key) in enumerate(bindings)
                             if user32.RegisterHotKey(None, STOP_HOTKEY_ID + index, mods | MOD_NOREPEAT, key)
@@ -6242,7 +6311,7 @@ class App:
                         if message.message == WM_QUIT:
                             return
                         index = message.wParam - STOP_HOTKEY_ID
-                        if message.message == WM_HOTKEY and index in registered:
+                        if message.message == WM_HOTKEY and index in registered and not getattr(self, "_recording_hotkey", None):
                             if index == 0:
                                 self._publish_hotkey_press()
                             else:
@@ -6290,14 +6359,15 @@ class App:
         key_down = self._stop_hotkey_is_down()
         async_trigger = key_down and not self._hotkey_was_down and not getattr(self, '_hotkey_listener_active', False)
         self._hotkey_was_down = key_down
-        if registered_trigger or async_trigger:
+        if (registered_trigger or async_trigger) and not getattr(self, "_recording_hotkey", None):
             self._stop_from_hotkey()
         events = getattr(self, "_task_hotkey_events", None)
         if events is not None:
             while not events.empty():
                 action, value = events.get_nowait()
                 if action == "task":
-                    self._run_task_hotkey(value)
+                    if not getattr(self, "_recording_hotkey", None):
+                        self._run_task_hotkey(value)
                 else:
                     labels = "、".join(self._task_hotkey_labels[index] for index in value)
                     self._log(f"以下快捷键注册失败，可能已被其他应用占用：{labels}")
@@ -6340,6 +6410,8 @@ class App:
         self._start_worker(tasks)
 
     def _stop_hotkey_is_down(self) -> bool:
+        if getattr(self, "_recording_hotkey", None):
+            return False
         try:
             get_key = ctypes.windll.user32.GetAsyncKeyState
             mask, key = self._task_hotkey_bindings[0]
@@ -6431,14 +6503,46 @@ class App:
         stage = {"alpha": 0, "beta": 1, "rc": 2}[prerelease[1].lower()] if prerelease else 3
         return (*version, stage, int(prerelease[2] or 0) if prerelease else 0)
 
-    def _check_for_updates(self) -> None:
+    def _open_desktop_clone(self):
+        child = ctypes.c_ulong(0)
+        if ctypes.windll.wtsapi32.WTSGetChildSessionId(ctypes.byref(child)) and child.value not in (0, 0xffffffff):
+            current = ctypes.c_ulong()
+            ctypes.windll.kernel32.ProcessIdToSessionId(os.getpid(), ctypes.byref(current))
+            if current.value == child.value:
+                messagebox.showinfo("桌面分身", "当前已在分身内，可以直接运行任务。", parent=self.root)
+                return
+        helper = APP_DIR / ("WWBSDesktop.exe" if getattr(sys, "frozen", False) else "build/WWBSDesktop.exe")
+        try:
+            palette = [COLORS[key] for key in ("app_bg", "panel", "panel_alt", "line", "text", "muted", "primary")]
+            subprocess.Popen([str(helper), *palette], cwd=str(helper.parent))
+        except OSError as exc:
+            messagebox.showerror("桌面分身", f"分身启动失败，请检查安装包是否完整。\n{exc}", parent=self.root)
+
+    def _offer_startup_update(self, tag, release, asset):
+        if not self._release_is_newer(tag, release) or getattr(self, "_update_installing", False):
+            return
+        if getattr(self, "_manual_update_requested", False):
+            return
+        worker = getattr(self, "worker", None)
+        if (worker and worker.is_alive()) or getattr(self, "_preflight_running", False) or self.root.grab_current():
+            self.root.after(3000, lambda: self._offer_startup_update(tag, release, asset))
+            return
+        self._show_available_update(tag, release, asset)
+
+    def _check_for_updates(self, automatic=False) -> None:
+        if automatic:
+            if (getattr(self, "_manual_update_requested", False) or getattr(self, "_update_installing", False)
+                    or (getattr(self, "update_worker", None) and self.update_worker.is_alive())):
+                return
         if getattr(self, "_update_installing", False):
             messagebox.showinfo("更新中", "正在下载并准备安装更新，请稍候。", parent=self.root)
             return
         if getattr(self, "update_worker", None) and self.update_worker.is_alive():
             messagebox.showinfo("检查更新", "正在检查更新，请稍候。", parent=self.root)
             return
-        self.status.set("正在检查远程更新...")
+        if not automatic:
+            self._manual_update_requested = True
+            self.status.set("正在检查远程更新...")
 
         def work() -> None:
             try:
@@ -6460,8 +6564,13 @@ class App:
                     except (OSError, ValueError, RuntimeError):
                         if index == len(urls) - 1:
                             raise
-                self.root.after(0, lambda: self._show_available_update(tag, release, asset))
+                if automatic:
+                    self.root.after(0, lambda: self._offer_startup_update(tag, release, asset))
+                else:
+                    self.root.after(0, lambda: self._show_available_update(tag, release, asset))
             except Exception as exc:
+                if automatic:
+                    return
                 error_text = str(exc)
                 self.root.after(0, lambda: self._show_update_error(error_text))
 
@@ -6510,6 +6619,10 @@ class App:
             asset = next((item for item in release.get("assets", [])
                           if item.get("name") == UPDATE_ASSET_NAME
                           and item.get("state", "uploaded") == "uploaded"), None)
+            if not asset and any(
+                    re.fullmatch(r"WWBS-v?\d+\.\d+\.\d+[a-z0-9._-]*\.zip", str(item.get("name", "")), re.I)
+                    and item.get("state", "uploaded") == "uploaded" for item in release.get("assets", [])):
+                asset = {"manual_only": True}
             if asset:
                 candidates.append((version, cls._release_build(release), tag, release, asset))
         if not candidates:
@@ -6893,9 +7006,20 @@ class App:
         notes_text.configure(state="disabled")
         footer = Frame(body, bg=COLORS["app_bg"])
         footer.grid(row=2, column=0, sticky="ew", pady=(12, 0))
-        self._ui_button(footer, text="下载并安装", width=16, style="Primary.TButton",
-                        command=lambda: self._begin_update_install(tag, asset, close)).pack(side=RIGHT)
-        self._ui_button(footer, text="关闭", command=close).pack(side=RIGHT, padx=(0, 10))
+        def manual_download():
+            if messagebox.askyesno("手动更新", f"请前往 GitHub 或 QQ 群网盘免费下载 {tag} 的 ZIP 包。\n"
+                                   f"解压到新文件夹后运行 wwbs.exe。\n\n{FREE_NOTICE}\n\n现在打开 GitHub 发布页吗？",
+                                   parent=window):
+                self._open_external_link(f"{ABOUT_GITHUB_URL}/releases/tag/{quote(tag, safe='')}")
+
+        manual_only = asset.get("manual_only", False)
+        hint = "本版本仅支持手动更新" if manual_only else "也可手动更新"
+        heading.configure(text=f"发现新版本：{tag} · {stage}\n{hint}，请前往 GitHub 或 QQ 群网盘免费下载。")
+        if not manual_only:
+            self._ui_button(footer, text="直接更新", width=10, style="Primary.TButton",
+                            command=lambda: self._begin_update_install(tag, asset, close)).pack(side=RIGHT)
+        self._ui_button(footer, text="手动更新", width=10, command=manual_download).pack(side=RIGHT, padx=6)
+        self._ui_button(footer, text="关闭", width=6, command=close).pack(side=RIGHT)
         window._update_notes_text = notes_text
         window._update_footer = footer
         self.root.update_idletasks()
@@ -7798,6 +7922,10 @@ class App:
         except TaskNeedsReview as exc:
             text = str(exc)
             self._log('任务未完成，已停止输入：'+text)
+            weekly = getattr(getattr(self, '_active_runner', None), '_weekly_runtime', None)
+            if weekly is not None and not self._manual_stop_requested:
+                self._last_weekly_template = getattr(weekly, '_failed_template', None)
+                self._preserve_failure_preview(locals().get('controller'))
             finish_feedback = lambda message=text: self._pet_feedback('review', message, 12000)
         except Exception as exc:
             if self._manual_stop_requested and self.stop_event.is_set():

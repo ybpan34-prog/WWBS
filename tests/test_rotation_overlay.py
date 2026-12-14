@@ -10,6 +10,10 @@ from rotation_overlay import RotationFrame, RotationOverlay, _draw_card, rotatio
 class RotationOverlayTests(unittest.TestCase):
     def test_team_names_preserve_slot_order_with_shorthand_and_suffixes(self):
         examples = {
+            "露丽守（hiyuki": ("露西", "丽贝卡", "守岸人"),
+            "绯洛千": ("绯雪", "洛瑟菈", "千咲"),
+            "西仇莉（不一定稳": ("西格莉卡", "仇远", "莉莉"),
+            "露帕洛可守": ("露帕", "洛可可", "守岸人"),
             "绯守维": ("绯雪", "守岸人", "维里奈"),
             "心维守1.2充能20": ("心", "维里奈", "守岸人"),
             "卡夏千（12.4）": ("卡提希娅", "夏空", "千咲"),

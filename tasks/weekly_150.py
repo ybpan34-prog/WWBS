@@ -347,7 +347,7 @@ class TaskRunner:
                 return image_x, image_y, match.score
             except Exception as exc:
                 last_error = exc
-                time.sleep(0.6)
+                self._sleep_interruptible(min(.15, max(0., deadline - time.time())))
         raise RuntimeError(str(last_error) if last_error else f"识别超时: {step.template}")
 
 

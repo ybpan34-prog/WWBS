@@ -133,6 +133,7 @@ class UpdateDialogTests(unittest.TestCase):
         self.notes = '\n'.join(f'第{i}条更新说明：滚动查看全部内容。' for i in range(400))
 
     def tearDown(self):
+        self.root.update_idletasks()
         self.ui._close_update_progress()
         self.root.destroy()
         gc.collect()
@@ -153,6 +154,28 @@ class UpdateDialogTests(unittest.TestCase):
                                  window.winfo_rootx()+window.winfo_width())
             self.assertLessEqual(button.winfo_rooty()+button.winfo_height(),
                                  window.winfo_rooty()+window.winfo_height())
+
+    def test_manual_release_has_no_install_action(self):
+        entry = release("v9.0.0")
+        entry["assets"][0]["name"] = "WWBS-9.0.0.zip"
+        tag, info, asset = app.App._select_update_release([entry])
+        self.ui._show_available_update(tag, info, asset)
+        self.root.update()
+        window = self.ui._update_offer_window
+        buttons = {b.cget("text"): b for b in window._update_footer.winfo_children()}
+        self.assertNotIn("直接更新", buttons)
+        with patch.object(app.messagebox, "askyesno", return_value=True) as prompt, patch.object(self.ui, "_open_external_link") as link:
+            buttons["手动更新"].invoke()
+            self.assertIn("QQ 群网盘", prompt.call_args.args[1])
+            link.assert_called_once_with(app.ABOUT_GITHUB_URL + "/releases/tag/v9.0.0")
+
+    def test_startup_only_offers_new_build(self):
+        self.ui.worker = None
+        with patch.object(self.ui, "_show_available_update") as offer:
+            self.ui._offer_startup_update(app.APP_VERSION, {}, {})
+            offer.assert_not_called()
+            self.ui._offer_startup_update(app.APP_VERSION, {"body": "<!-- WWBS_BUILD: 9999 -->"}, {})
+            offer.assert_called_once()
 
     def test_long_notes_scroll_and_footer_stays_visible_on_small_screen(self):
         window = self.show()
@@ -217,7 +240,7 @@ class UpdateDialogTests(unittest.TestCase):
         with patch.object(app.sys, 'frozen', True, create=True), patch('app.threading.Thread') as thread:
             thread.assert_not_called()
             next(w for w in window._update_footer.winfo_children()
-                 if w.cget('text') == '下载并安装').invoke()
+                 if w.cget('text') == '直接更新').invoke()
             thread.return_value.start.assert_called_once()
             self.assertEqual(thread.call_args.kwargs['args'][0], 'v9.0.0')
             self.assertTrue(self.ui._update_installing)

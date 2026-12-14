@@ -124,7 +124,7 @@ class TemplateMatcher:
         if not template_path.exists():
             raise FileNotFoundError(f"模板不存在: {template_path}")
 
-        accelerated = self.accelerate_matching and template_path.parent.name in {"daily", "tower"}
+        accelerated = self.accelerate_matching and template_path.parent.name in {"daily", "tower", "weekly150"}
         screenshot_image = self._fast_gray_frame(screenshot_path, accelerated)
         origin_x = 0
         origin_y = 0

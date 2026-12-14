@@ -10,12 +10,18 @@ from dataclasses import replace
 from PIL import Image
 
 from tasks.weekly_150 import TaskRunner as OriginalRunner, original_task, APP_DIR
-from tasks.models import Step
+from tasks.models import Step, TaskSafetyStop
+from image_matcher import cv2, _match_gameplay_gray
 from tasks.weekly_matcher_150 import (
-    TemplateMatcher, _gray_array, _scaled_template_gray, _match_single_scale_gray,
+    TemplateMatcher, _gray_array, _scaled_template_gray, _match_single_scale_gray as _fft_match,
 )
 from tasks.weekly_rewards import WeeklyRewardsVision
 from windows_client import BlankGameCapture
+
+
+# Both matchers compute normalized correlation and reject low-detail windows.
+_match_single_scale_gray = _match_gameplay_gray if cv2 is not None else _fft_match
+DAY_BUTTONS = frozenset(('menu3.png', 'menu5.png', 'menu7.png', 'menu9.png', 'menu92.png'))
 
 
 def weekly_neighbor_names(anchor):
@@ -67,6 +73,9 @@ class SessionMatcher(TemplateMatcher):
         return self.current_scale
 
     def find(self, screenshot_path, template_name, threshold=.82, scales=None):
+        if template_name in DAY_BUTTONS:
+            from tasks.weekly_restart import next_day_match
+            return next_day_match(screenshot_path, threshold)
         if template_name == 'menu99.png':
             from tasks.weekly_restart import restart_match
             return restart_match(screenshot_path)
@@ -325,8 +334,8 @@ class WeeklyRuntime(OriginalRunner):
         if self.stop_event.is_set():
             raise RuntimeError('周常已停止。')
         if waiting_on_blank:
-            raise RuntimeError('menu99点击后等待重开超时，最新截图仍为空白，未计为完成。')
-        raise RuntimeError('menu99点击后未确认离开结算并进入下一轮，未计为完成，保留当前画面。')
+            raise TaskSafetyStop('menu99点击后等待重开超时，最新截图仍为空白，未计为完成。')
+        raise TaskSafetyStop('menu99点击后未确认离开结算并进入下一轮，未计为完成，保留当前画面。')
 
     def _verify_final_cycle_click(self, final_step):
         if final_step.template == 'menu99.png' and 'menu99.png' in self._completed_templates:
@@ -336,31 +345,40 @@ class WeeklyRuntime(OriginalRunner):
 
     def _probe_neighbors(self, anchor):
         from tasks.weekly_board import board_ready
-        from tasks.weekly_restart import restart_match, skip_match
         # menu2 is read only once at its actual step, never in neighbor sweeps.
         names = [name for name in weekly_neighbor_names(anchor) if name != 'menu2.png']
         stable = None
         board_frames = 0
         path = APP_DIR/'_runtime_screenshot.png'
-        for _ in range(2):
+        for frame in range(2):
             if self.stop_event.is_set():
                 raise RuntimeError('周常已停止。')
             self._capture_for_matching(path)
-            board = board_ready(path)
+            board = anchor in ('menu93.png', 'menu94.png', 'menu95.png') and board_ready(path)
             board_frames += int(board)
             current = {}
+            day_checked = False
+            day_match = None
             for name in names:
+                if self.stop_event.is_set():
+                    raise RuntimeError('周常已停止。')
+                # The second frame can only confirm a first-frame hit.
+                if stable is not None and name not in stable:
+                    continue
                 try:
-                    if anchor == 'menu2.png' and name == 'menu4.png':
-                        current[name] = skip_match(path)
-                    elif anchor == 'menu2.png' and name == 'menu99.png':
-                        current[name] = restart_match(path)
-                    elif anchor != 'menu2.png' or name != 'menu3.png' or board:
+                    if name in DAY_BUTTONS:
+                        if not day_checked:
+                            day_checked = True
+                            day_match = self.matcher.find(path, name, .82, self._fast_scales())
+                        if day_match is not None and day_match.score >= (.82 if name == anchor else .88):
+                            current[name] = day_match
+                    else:
                         current[name] = self.matcher.find(path, name, .82 if name == anchor else .88, self._fast_scales())
                 except RuntimeError:
                     pass
-            stable = current if stable is None else {name: match for name, match in current.items() if name in stable}
-            self._sleep_interruptible(.15)
+            stable = current
+            if frame == 0:
+                self._sleep_interruptible(.15)
         self.log('    前后各2个模板复核：'+', '.join(names)+'；连续确认：'+(', '.join(stable) or '无'))
         self._board_verified = board_frames == 2
         return stable
@@ -461,7 +479,7 @@ class WeeklyRuntime(OriginalRunner):
         if self.stop_event.is_set():
             raise RuntimeError('周常已停止。')
         self.stop_event.set()
-        raise RuntimeError('menu2单次识别未命中，等待后仍未确认棋盘、选卡或上一轮结算，已停止。') from error
+        raise TaskSafetyStop('menu2单次识别未命中，等待后仍未确认棋盘、选卡或上一轮结算，已停止。') from error
 
     def _wait_with_neighbors(self, step, previous_step):
         names = ['menu1.png']+original_task().steps[1].templates
@@ -475,6 +493,8 @@ class WeeklyRuntime(OriginalRunner):
             try:
                 return self._find_image(step)
             except RuntimeError as error:
+                if isinstance(error, TaskSafetyStop) or self.stop_event.is_set():
+                    raise
                 self._failed_template = step.template
                 if step.template == 'menu2.png':
                     self._recover_menu2(error)
@@ -488,6 +508,11 @@ class WeeklyRuntime(OriginalRunner):
                 if step.template in matches:
                     match = matches[step.template]
                     return (*match.center, match.score)
+                if (step.template == 'menu3.png' and 'menu4.png' in matches
+                        and not (set(matches) & (DAY_BUTTONS | {'menu1.png'}))):
+                    self.log('    已连续确认进入选卡页，接续识别跳过按钮，不再等待进入下一天。')
+                    self._completed_templates.add(step.template)
+                    raise WeeklyAdvanced('menu4.png')
                 backward = [name for name in names[max(0, index-2):index] if name in matches]
                 forward = [name for name in names[index+1:index+3] if name in matches]
                 next_name = names[index+1] if index+1 < len(names) else None
@@ -504,7 +529,7 @@ class WeeklyRuntime(OriginalRunner):
                 self.log(f'    等待{step.template}（第{misses}/{limit}次）：{error}')
                 self._sleep_interruptible(.15)
         self.stop_event.set()
-        raise RuntimeError(f'未确认{step.template}，已检查前后各2个模板，保留当前画面。')
+        raise TaskSafetyStop(f'未确认{step.template}，已检查前后各2个模板，保留当前画面。')
 
     def _wait_for_cycle_template(self, step, previous_step=None):
         if (self.dry_run or step.template != 'menu97.png' or previous_step is None
@@ -524,7 +549,7 @@ class WeeklyRuntime(OriginalRunner):
                     break
                 self.log('    已确认menu97出现，退出点击已生效，继续原流程。')
                 return found
-            except (FileNotFoundError, OSError):
+            except (OSError, TaskSafetyStop):
                 raise
             except RuntimeError as error:
                 last_error = error
@@ -535,7 +560,7 @@ class WeeklyRuntime(OriginalRunner):
                 # while the shop, exit overlay or a fade can change the page.
                 try:
                     x,y,_score = self._find_image(previous_probe)
-                except (FileNotFoundError, OSError):
+                except (OSError, TaskSafetyStop):
                     raise
                 except RuntimeError:
                     pass  # Button absent during transition: wait, do not click.
@@ -644,7 +669,7 @@ class WeeklyRuntime(OriginalRunner):
             super()._capture_for_matching(target)
             point = detect(target)
         self.stop_event.set()
-        raise RuntimeError(f'{label}操作后仍未复核关闭，已停止，保留当前页面。')
+        raise TaskSafetyStop(f'{label}操作后仍未复核关闭，已停止，保留当前页面。')
 
 
 class ShopNotClosed(RuntimeError):

@@ -1,6 +1,13 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 from pathlib import Path
+import os
+import subprocess
+desktop = Path("build/WWBSDesktop.exe")
+desktop.parent.mkdir(exist_ok=True)
+compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+subprocess.run([str(compiler), "/nologo", "/target:winexe", "/win32icon:wwbs.ico", "/resource:wwbs.ico,wwbs.ico", "/out:" + str(desktop), "Desktop.cs"], check=True)
+subprocess.run([str(desktop.resolve()), "--check"], check=True)
 
 template_data = [
     (str(path), f'templates/{path.name}' if path.is_dir() else 'templates')
@@ -11,7 +18,7 @@ template_data = [
 a = Analysis(
     ['app.py'],
     pathex=[],
-    binaries=[],
+    binaries=[(str(desktop), ".")],
     datas=template_data+[
         ('weekly_tasks.json', '.'),
         ('wwbs-version.json', '.'),
@@ -19,6 +26,7 @@ a = Analysis(
         ('release-notes-v1.6.6.md', '.'),
         ('release-notes-v1.6.7.md', '.'),
         ('release-notes-v1.6.7-build2.md', '.'),
+        ('release-notes-v1.6.9.md', '.'),
         ('release-notes-v1.6.8.md', '.'),
         ('wwbs.ico', '.'),
         ('assets/run-notice', 'assets/run-notice'),
