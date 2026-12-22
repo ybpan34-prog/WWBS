@@ -57,7 +57,23 @@ class WeeklyRewardsVision:
         return self.weekly_page(screenshot) and all(self.matches(
             screenshot, "claimed.png", (x - 38, 928, x + 38, 991)) for x in self.CHEST_X)
 
-    def rightmost_claimable(self, screenshot: Path) -> tuple[int, int] | None:
+    def cap_action(self, screenshot: Path):
+        page = self.cap_page(screenshot)
+        if page == 'result':
+            match = self._find(screenshot, 'return_home.png', (1170, 865, 1390, 975))
+            return ('返回主页', match.center) if match else None
+        if page == 'home':
+            match = self._find(screenshot, '../weekly150/menu96.png', (1740, 0, 1890, 150), .89)
+            return ('关闭游园主页', match.center) if match else None
+        if not self.weekly_page(screenshot):
+            return None
+        x = self.CHEST_X[-1]
+        if self.matches(screenshot, 'claimed.png', (x-38, 928, x+38, 991)):
+            return '已领取', None
+        target = self.rightmost_claimable(screenshot, final_only=True)
+        return ('领取6000档宝箱', target) if target else None
+
+    def rightmost_claimable(self, screenshot: Path, *, final_only=False) -> tuple[int, int] | None:
         # Enable only with a verified glowing-chest reference; never infer a
         # reward from an absolute 5000/6000 coordinate or click a claimed check.
         if not (self.matcher.templates_dir / "claimable.png").is_file() or not self.weekly_page(screenshot):
@@ -65,7 +81,7 @@ class WeeklyRewardsVision:
         with Image.open(screenshot) as image:
             scale = image.width / 1920
             pixels = np.asarray(image.convert("RGB"), dtype=np.float32)
-        for x in reversed(self.CHEST_X):
+        for x in reversed(self.CHEST_X[-1:] if final_only else self.CHEST_X):
             region = (x - 48, 912, x + 48, 1005)
             hint = pixels[round(909 * scale):round(937 * scale), round((x + 20) * scale):round((x + 46) * scale)]
             body = pixels[round(944 * scale):round(980 * scale), round((x - 28) * scale):round((x + 28) * scale)]

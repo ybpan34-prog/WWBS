@@ -106,10 +106,16 @@ class WeeklyCapStopTests(unittest.TestCase):
         runner._run_image_cycle.assert_called_once()
         self.assertEqual(runner._resume_cycle_template, 'menu3.png')
 
-    def test_standalone_and_daily_entry_finish_normally_and_keep_result(self):
+    def test_standalone_and_daily_entry_finish_after_claiming_last_chest(self):
         for method,original in (('run_task','run_task'),('_run_default_weekly_from_daily','_run_default_weekly_from_daily'),
                                 ('_start_weekly_travel_from_selected_page','_start_weekly_travel_from_selected_page')):
             runner=self.runner()
+            home = ('返回主页', (1275, 916))
+            close = ('关闭游园主页', (1807, 60))
+            chest = ('领取6000档宝箱', (1778, 960))
+            runner._cap_vision.cap_action = Mock(side_effect=(
+                [home]*4 + [None] + [close]*2 + [chest]*2 + [('已领取', None)]*2))
+            runner._cap_vision.matches = Mock(return_value=False)
             with patch('tasks.weekly_150.TaskRunner.'+original,side_effect=WeeklyCapReached):
                 if method=='run_task':
                     runner.run_task(original_task())
@@ -117,7 +123,16 @@ class WeeklyCapStopTests(unittest.TestCase):
                     getattr(runner,method)()
             self.assertTrue(runner.stop_event.is_set())
             runner.notice.assert_called_once()
-            runner.controller.tap.assert_not_called()
+            self.assertEqual([c.args for c in runner.controller.tap.call_args_list],
+                             [home[1], home[1], close[1], chest[1]])
+
+    def test_stop_between_home_and_close_prevents_more_input(self):
+        runner = self.runner()
+        runner._cap_vision.cap_action = Mock(return_value=('返回主页', (1275, 916)))
+        runner.controller.tap.side_effect = lambda *_: runner.stop_event.set()
+        runner._stop_at_cap()
+        runner.controller.tap.assert_called_once_with(1275, 916)
+        runner.notice.assert_not_called()
 
     def test_stop_during_second_confirmation_does_not_report_cap_or_click(self):
         runner=self.runner()

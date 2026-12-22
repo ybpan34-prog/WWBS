@@ -33,6 +33,16 @@ class WeeklyRewardsTests(unittest.TestCase):
                     image.save(path)
                     self.assertEqual(self.vision.rightmost_claimable(path), (round(self.vision.CHEST_X[index] * scale), round(960 * scale)))
 
+    def test_cap_action_only_claims_the_last_tier(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'screen.png'
+            self.fixture(glowing=range(5)).save(path)
+            self.assertIsNone(self.vision.cap_action(path))
+            self.fixture(glowing=range(6)).save(path)
+            self.assertEqual(self.vision.cap_action(path), ('领取6000档宝箱', (1778, 960)))
+            self.fixture(claimed=[5], glowing=range(5)).save(path)
+            self.assertEqual(self.vision.cap_action(path), ('已领取', None))
+
     def test_claimed_chests_never_clicked(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "screen.png"

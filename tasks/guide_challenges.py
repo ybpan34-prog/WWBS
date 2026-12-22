@@ -82,34 +82,54 @@ class GuideFrames:
         return True
 
 
-@lru_cache(maxsize=16)
-def _story_skip_icon_edges(side, name):
+@lru_cache(maxsize=48)
+def _story_skip_icon_edges(side, name, soft):
+    import cv2
     with Image.open(APP_DIR/f'templates/daily/{name}.png') as source:
-        return _icon_edges(source.convert('L').resize((side, side), Image.Resampling.LANCZOS))
+        icon = np.asarray(source.convert('L').resize((side, side), Image.Resampling.LANCZOS))
+    if soft:
+        icon = cv2.GaussianBlur(icon, (0, 0), 1.1)
+    return _icon_edges(icon).astype(np.float32)
 
 
 def _story_skip_icon(image):
+    import cv2
     width, height = image.size
     left, top = round(width*.018), round(height*.018)
     region = image.crop((left, top, round(width*.105), round(height*.245))).convert('L')
-    scene = _icon_edges(region)
-    best = None
-    base = 49 * width / 1920
-    normal, light = 'story_skip_icon', 'story_skip_icon_light'
-    # Fractional display scaling can shift the bright outline by one pixel.
-    for side, name in ((round(base), normal), (round(base), light),
-                       (round(base)-1, light), (round(base)+1, light),
-                       (round(base*.94), normal), (round(base*1.06), normal)):
-        side = max(8, side)
-        if side >= min(scene.shape):
-            continue
-        candidate = _match_single_scale_gray(scene, _story_skip_icon_edges(side, name))
-        if candidate.score >= .88:
-            return left+candidate.center[0], top+candidate.center[1]
-        if best is None or candidate.score > best.score:
-            best = candidate
-    if best is not None and best.score >= .76:
-        return left+best.center[0], top+best.center[1]
+    gray = np.asarray(region)
+    scene = _icon_edges(region).astype(np.float32)
+    base = 49 * min(width/1920, height/1080)
+    # A softened hexagon alone resembles other controls. Use a stricter
+    # threshold on softened templates and only look in the top-left strip.
+    sizes = dict.fromkeys((round(base), round(base)-1, round(base)+1,
+                           round(base*.94), round(base*1.06)))
+    for soft, threshold in ((False, .76), (True, .86)):
+        best, point = threshold, None
+        for side in sizes:
+            if not 8 <= side < min(scene.shape):
+                continue
+            for name in ('story_skip_icon', 'story_skip_icon_light'):
+                icon = _story_skip_icon_edges(side, name, soft)
+                # Omit the outermost pixels affected by the moving background.
+                margin = max(1, round(side*.06)) if soft else 0
+                end = side - margin
+                scores = cv2.matchTemplate(scene[margin:scene.shape[0]-margin, margin:scene.shape[1]-margin],
+                                           icon[margin:end, margin:end], cv2.TM_CCOEFF_NORMED)
+                _, score, _, (x, y) = cv2.minMaxLoc(scores)
+                if score < best or scene[y:y+side, x:x+side].std() < icon.std()*.08:
+                    continue
+                # The play and skip controls share the hexagon and triangle.
+                # Only skip has a dark vertical stroke just beyond the triangle.
+                patch = cv2.resize(gray[y:y+side, x:x+side], (49, 49))
+                rows = patch[[17, 18, 19, 29, 30, 31]].mean(axis=0)
+                if max(min(rows[i-4], rows[i+3]) - rows[i] for i in range(28, 32)) < 5:
+                    continue
+                best, point = score, (left+x+side//2, top+y+side//2)
+                if score >= .92:
+                    return point
+        if point:
+            return point
     return None
 
 
@@ -177,7 +197,9 @@ def run_story_skip(runner):
         return
     controller = runner.controller
     ocr = None
-    pending_until = next_click = 0.
+    pending_until = 0.
+    next_click = {'skip': 0., 'confirm': 0.}
+    last_sent = None
     previous = None
     runner.log('    剧情跳过已开启。切回鸣潮后开始识别，关闭开关或按停止键可结束。')
     try:
@@ -187,7 +209,7 @@ def run_story_skip(runner):
             runner.log(f'    剧情跳过无法启动文字识别，使用跳过图标识别。{exc}')
         while not runner.stop_event.is_set():
             if not controller.is_foreground():
-                previous = None
+                previous = last_sent = None
                 runner._sleep_interruptible(.5)
                 continue
             try:
@@ -195,10 +217,9 @@ def run_story_skip(runner):
                 with Image.open(SCREENSHOT) as source:
                     image = source.copy()
                 # Do not wait for a full-screen OCR pass when the icon or button pair is visible.
-                now = time.monotonic()
+                lines = None
                 target = _skip_target(EntranceFrame(image, []), False)
                 if target[1] is None and ocr is not None:
-                    lines = []
                     try:
                         lines = ocr.recognize(SCREENSHOT, cancelled=runner.stop_event.is_set)
                     except InterruptedError:
@@ -209,23 +230,35 @@ def run_story_skip(runner):
                         runner.log(f'    剧情跳过的文字识别不可用，将继续识别跳过图标。{exc}')
                         worker, ocr = ocr, None
                         worker.close()
-                    target = _skip_target(EntranceFrame(image, lines),
-                                          now < pending_until, visual=False)
+                now = time.monotonic()
+                if lines:
+                    target = _skip_target(EntranceFrame(image, lines), now < pending_until, visual=False)
+                retry = False
                 if not controller.is_foreground():
                     previous = None
                 elif (_same_story_target(previous, target, image.size)
-                      and now >= next_click and not runner.stop_event.is_set()):
+                      and now >= next_click[target[0]] and not runner.stop_event.is_set()):
                     result = controller.tap(*target[1], precise=True, verify_bounds=True, foreground_only=True)
                     previous = None
-                    if not result.get('cancelled'):
-                        pending_until = now + 12 if target[0] == 'skip' else 0.
-                        next_click = now + .65
-                        runner.log('    已点击剧情跳过图标。' if target[0] == 'skip' else '    已点击跳过剧情确认按钮。')
+                    if result.get('cancelled'):
+                        retry = True
+                    else:
+                        kind, point = target
+                        pending_until = now + 12 if kind == 'skip' else 0.
+                        next_click[kind] = now + .65
+                        label = '剧情跳过图标' if kind == 'skip' else '跳过剧情确认按钮'
+                        action = '按钮仍在，已重试' if _same_story_target(last_sent, target, image.size) else '已点击'
+                        runner.log(f'    {action}{label} {point}。')
+                        last_sent = target
                 else:
+                    retry = bool(previous and previous[1])
                     previous = target
+                    if not target[1]:
+                        last_sent = None
             except (BlankGameCapture, ClickTargetChanged):
                 previous = None
-            runner._sleep_interruptible(.10 if previous and previous[1] else .35)
+                retry = True
+            runner._sleep_interruptible(.10 if retry or (previous and previous[1]) else .20)
     finally:
         if ocr is not None:
             ocr.close()

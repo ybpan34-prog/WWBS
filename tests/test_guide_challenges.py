@@ -4,7 +4,7 @@ import unittest
 from threading import Event
 from unittest.mock import Mock, patch
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageFilter, ImageOps
 
 from tasks.combat_4c_entrance import EntranceFrame
 from tasks.guide_challenges import (FORGERY_ZONES, ForgeryChallenge, SCREENSHOT, _skip_target,
@@ -79,6 +79,45 @@ class StoryTests(unittest.TestCase):
         self.assertEqual([call.args for call in controller.tap.call_args_list], [(113, 81), (1239, 695)])
         self.assertTrue(all(call.kwargs["foreground_only"] for call in controller.tap.call_args_list))
         worker.close.assert_called_once()
+
+    def test_unchanged_button_retries_and_summary_has_separate_cooldown(self):
+        runner = Mock(dry_run=False, stop_event=Event())
+        controller = runner.controller
+        controller.is_foreground.return_value = True
+        controller.tap.side_effect = [{'cancelled': True}, {}, {}, {}]
+        worker = Mock()
+        skip = frame(('跳过', 75, 66)).lines
+        summary = frame(('剧情梗概', 890, 290), ('跳过剧情', 1240, 750)).lines
+        worker.recognize.side_effect = [skip]*7 + [summary]*2
+        times = [1, 1.1, 1.2, 1.3, 1.5, 1.7, 2, 2.2, 2.3]
+
+        def wait(_latency):
+            if controller.screencap.call_count == len(times):
+                runner.stop_event.set()
+
+        runner._sleep_interruptible.side_effect = wait
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/'screen.png'
+            frame().image.save(path)
+            with patch('tasks.guide_challenges.SCREENSHOT', path), \
+                 patch('tasks.guide_challenges.WindowsOcr', return_value=worker), \
+                 patch('tasks.guide_challenges.time.monotonic', side_effect=times):
+                run_story_skip(runner)
+        self.assertEqual([call.args for call in controller.tap.call_args_list],
+                         [(110, 77)]*3 + [(1275, 761)])
+        self.assertTrue(any('重试' in call.args[0] for call in runner.log.call_args_list))
+
+    def test_soft_skip_requires_the_vertical_stroke(self):
+        scene = EntranceFrame(Image.new('RGB', (1920, 1080), (161, 177, 207)), [])
+        with Image.open(Path(__file__).parents[1]/'templates/daily/story_skip_icon_light.png') as icon:
+            scene.image.paste(icon.filter(ImageFilter.GaussianBlur(1.3)), (54, 160))
+            self.assertEqual(_skip_target(scene, False)[0], 'skip')
+            play = icon.copy()
+            for y in range(15, 34):
+                if not 22 <= y <= 26:
+                    play.paste(play.getpixel((32, y)), (27, y, 32, y+1))
+            scene.image.paste(play.filter(ImageFilter.GaussianBlur(.8)), (54, 160))
+            self.assertEqual(_skip_target(scene, False), (None, None))
 
     def test_light_skip_icon_at_fractional_scales(self):
         scene = Image.new('RGB', (1920, 1080), (161, 177, 207))

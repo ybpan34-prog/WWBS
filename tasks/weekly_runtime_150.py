@@ -188,9 +188,59 @@ class WeeklyRuntime(OriginalRunner):
             self._stop_at_cap()
 
     def _stop_at_cap(self):
-        self.stop_event.set()
-        self.log('    本周游历值已达到上限，本次周常已结束；不再重新挑战，保留当前结算页面。')
-        self.notice('本周游历值已达到上限，已停止周常，保留结算页面。')
+        if self.stop_event.is_set() or self.dry_run or self.weekly_test_mode:
+            return
+        self.log('    本周游历值已达到上限，停止重新挑战，准备领取最后一档宝箱。')
+        # A shared stop event also disables controller input. Set it only after cleanup.
+        self._finish_weekly_rewards()
+        if not self.stop_event.is_set():
+            self.stop_event.set()
+            self.notice('本周游历值已达到上限，周常已结束。')
+
+    def _finish_weekly_rewards(self):
+        path = APP_DIR/'_runtime_screenshot.png'
+        steps = ('返回主页', '关闭游园主页', '领取6000档宝箱', '已领取')
+        previous = None
+        stage = -1
+        attempts = 0
+        deadline = time.monotonic() + 12
+        while not self.stop_event.is_set() and time.monotonic() < deadline:
+            # Bypass the normal capture hook: it would raise WeeklyCapReached again.
+            try:
+                super()._capture_for_matching(path)
+                action = self._cap_vision.cap_action(path)
+                if stage == 2 and attempts and self._cap_vision.matches(
+                        path, '../daily/radio_obtained_title.png', (820, 180, 1100, 390), .88):
+                    action = ('已领取', None)
+            except BlankGameCapture:
+                action = None
+            if self.stop_event.is_set():
+                return
+            if action is None or action != previous:
+                previous = action
+                self._sleep_interruptible(.18)
+                continue
+            label, point = action
+            current = steps.index(label)
+            if current < stage:
+                self._sleep_interruptible(.25)
+                continue
+            if current > stage:
+                stage, attempts = current, 0
+                deadline = time.monotonic() + 12
+            if point is None:
+                self.log('    已确认6000档宝箱已领取，周常结束。')
+                return
+            if attempts < 3:
+                self.log(f'    周常收尾：{label}，第{attempts+1}次。')
+                self.controller.tap(*point)
+                attempts += 1
+                previous = None
+                self._sleep_interruptible(1.)
+            else:
+                self._sleep_interruptible(.4)
+        if not self.stop_event.is_set():
+            raise TaskSafetyStop('周常已满，未能确认6000档宝箱已领取，请检查当前画面。')
 
     def _cap_result(self, path):
         try:
