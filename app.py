@@ -102,6 +102,7 @@ from cartethyia_persona import (
     welcome_dialogue as cartethyia_welcome_dialogue,
 )
 import xiuan_persona
+import orange_persona
 from local_agent import (AgentReply, LocalAgentConfig, LocalCartethyiaAgent,
                          discover_local_models, list_service_models, service_base)
 from sillytavern_bridge import PORT as SILLYTAVERN_BRIDGE_PORT, SillyTavernBridge
@@ -928,8 +929,6 @@ def theme_palette(theme_id: str, preferred_mode: str | None) -> tuple[str, dict[
     mode = preferred_mode if preferred_mode in ("light", "dark") else default_mode
     return mode, default_colors if mode == default_mode else alternate_colors
 
-
-import orange_persona
 
 PET_DEFINITIONS = {
     "orange": {

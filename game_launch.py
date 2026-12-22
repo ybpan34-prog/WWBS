@@ -1,7 +1,6 @@
 """PC launch and monthly login flow. OCR coordinates are relative to the captured client."""
 import ctypes
 from ctypes import wintypes
-import os
 from pathlib import Path
 import re
 import subprocess

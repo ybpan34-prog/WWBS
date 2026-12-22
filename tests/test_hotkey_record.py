@@ -1,4 +1,7 @@
-import unittest, tempfile, json, tkinter as tk
+import json
+import tempfile
+import tkinter as tk
+import unittest
 from unittest.mock import Mock,patch
 from types import SimpleNamespace
 from pathlib import Path
