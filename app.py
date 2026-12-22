@@ -118,7 +118,7 @@ TEMPLATES_DIR = APP_DIR / "templates"
 DEFAULT_GROUP_KEY = "default"
 APP_ICON = APP_DIR / "wwbs.ico"
 APP_VERSION = "1.7.0"
-APP_BUILD = 1
+APP_BUILD = 3
 FREE_NOTICE = "B站作者：屑饼干吃腻了，本工具完全免费，请勿付费购买，谨防诈骗"
 COMBAT_PRESETS_CONFIG = (Path(sys.executable).resolve().parent
                          if getattr(sys, "frozen", False) else APP_DIR) / "combat-presets.json"

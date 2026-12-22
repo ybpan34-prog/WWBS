@@ -83,8 +83,8 @@ class GuideFrames:
 
 
 @lru_cache(maxsize=16)
-def _story_skip_icon_edges(side):
-    with Image.open(APP_DIR/'templates/daily/story_skip_icon.png') as source:
+def _story_skip_icon_edges(side, name):
+    with Image.open(APP_DIR/f'templates/daily/{name}.png') as source:
         return _icon_edges(source.convert('L').resize((side, side), Image.Resampling.LANCZOS))
 
 
@@ -94,11 +94,18 @@ def _story_skip_icon(image):
     region = image.crop((left, top, round(width*.105), round(height*.245))).convert('L')
     scene = _icon_edges(region)
     best = None
-    for factor in (1., .94, 1.06):
-        side = max(8, round(49 * width / 1920 * factor))
+    base = 49 * width / 1920
+    normal, light = 'story_skip_icon', 'story_skip_icon_light'
+    # Fractional display scaling can shift the bright outline by one pixel.
+    for side, name in ((round(base), normal), (round(base), light),
+                       (round(base)-1, light), (round(base)+1, light),
+                       (round(base*.94), normal), (round(base*1.06), normal)):
+        side = max(8, side)
         if side >= min(scene.shape):
             continue
-        candidate = _match_single_scale_gray(scene, _story_skip_icon_edges(side))
+        candidate = _match_single_scale_gray(scene, _story_skip_icon_edges(side, name))
+        if candidate.score >= .88:
+            return left+candidate.center[0], top+candidate.center[1]
         if best is None or candidate.score > best.score:
             best = candidate
     if best is not None and best.score >= .76:
@@ -106,7 +113,44 @@ def _story_skip_icon(image):
     return None
 
 
-def _skip_target(frame, pending):
+@lru_cache(maxsize=16)
+def _summary_label(name, width, height):
+    with Image.open(APP_DIR/f'templates/daily/story_summary_{name}.png') as source:
+        return np.asarray(source.resize((width, height), Image.Resampling.LANCZOS), dtype=np.float64)
+
+
+def _summary_skip(frame, visual):
+    width, height = frame.image.size
+    right = frame.find('跳过剧情', region=(.54,.59,.84,.83))
+    if right and (frame.find('剧情梗概', region=(.3,.14,.7,.43))
+                  or frame.find('继续观看', region=(.16,.59,.46,.83))):
+        return right.center
+
+    # Windows OCR may be unavailable. Require both labels on the same row.
+    scale = min(width/1920, height/1080)
+    if scale < .3 or not visual:
+        return None
+    w, h = round(136*scale), round(40*scale)
+    top = round(.62*height)
+    points = []
+    for name, offset in (('skip', 340), ('continue', -345)):
+        x = round(width/2 + offset*scale)
+        left = x - round(150*scale)
+        area = frame.image.crop((left, top, x+round(150*scale), round(.80*height)))
+        match = _match_single_scale_gray(np.asarray(area.convert('L'), dtype=np.float64),
+                                           _summary_label(name, w, h))
+        if match.score < .78:
+            return None
+        points.append((left+match.center[0], top+match.center[1]))
+    if abs(points[0][1]-points[1][1]) <= .015*height:
+        return points[0]
+    return None
+
+
+def _skip_target(frame, pending, *, visual=True):
+    summary = _summary_skip(frame, visual)
+    if summary:
+        return 'confirm', summary
     dialog = frame.find('是否跳过', '确认跳过', '确定跳过', '跳过当前剧情',
                         region=(.20,.22,.80,.64))
     if dialog or (pending and frame.find('跳过后', region=(.20,.28,.80,.64))):
@@ -117,7 +161,7 @@ def _skip_target(frame, pending):
     button = frame.find('跳过', 'skip', region=(.015,.014,.22,.235))
     if button is None:
         button = frame.find('跳过剧情', 'skip', region=(.77,.014,.99,.235))
-    point = button.center if button else _story_skip_icon(frame.image)
+    point = button.center if button else (_story_skip_icon(frame.image) if visual else None)
     return ('skip', point) if point else (None, None)
 
 
@@ -150,8 +194,11 @@ def run_story_skip(runner):
                 controller.screencap(SCREENSHOT, foreground_only=True)
                 with Image.open(SCREENSHOT) as source:
                     image = source.copy()
-                lines = []
-                if ocr is not None:
+                # Do not wait for a full-screen OCR pass when the icon or button pair is visible.
+                now = time.monotonic()
+                target = _skip_target(EntranceFrame(image, []), False)
+                if target[1] is None and ocr is not None:
+                    lines = []
                     try:
                         lines = ocr.recognize(SCREENSHOT, cancelled=runner.stop_event.is_set)
                     except InterruptedError:
@@ -162,8 +209,8 @@ def run_story_skip(runner):
                         runner.log(f'    剧情跳过的文字识别不可用，将继续识别跳过图标。{exc}')
                         worker, ocr = ocr, None
                         worker.close()
-                now = time.monotonic()
-                target = _skip_target(EntranceFrame(image, lines), now < pending_until)
+                    target = _skip_target(EntranceFrame(image, lines),
+                                          now < pending_until, visual=False)
                 if not controller.is_foreground():
                     previous = None
                 elif (_same_story_target(previous, target, image.size)
@@ -173,11 +220,12 @@ def run_story_skip(runner):
                     if not result.get('cancelled'):
                         pending_until = now + 12 if target[0] == 'skip' else 0.
                         next_click = now + .65
+                        runner.log('    已点击剧情跳过图标。' if target[0] == 'skip' else '    已点击跳过剧情确认按钮。')
                 else:
                     previous = target
             except (BlankGameCapture, ClickTargetChanged):
                 previous = None
-            runner._sleep_interruptible(.35)
+            runner._sleep_interruptible(.10 if previous and previous[1] else .35)
     finally:
         if ocr is not None:
             ocr.close()

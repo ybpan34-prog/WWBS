@@ -21,6 +21,26 @@ def frame(*words):
 
 
 class StoryTests(unittest.TestCase):
+    def test_summary_requires_context_and_selects_right_button(self):
+        skip = ('跳过剧情', 1240, 750)
+        for pending in (False, True):
+            for clue in [('剧情梗概', 890, 290), ('继续观看', 550, 750)]:
+                self.assertEqual(_skip_target(frame(clue, skip), pending), ('confirm', (1275, 761)))
+            self.assertEqual(_skip_target(frame(skip), pending), (None, None))
+            self.assertEqual(_skip_target(frame(('剧情梗概', 890, 290), ('继续观看', 550, 750)), pending),
+                             (None, None))
+
+    def test_summary_without_ocr_needs_both_labels_aligned(self):
+        scene = frame()
+        for name, x in [('skip', 1300), ('continue', 615)]:
+            with Image.open(Path(__file__).parents[1]/f'templates/daily/story_summary_{name}.png') as im:
+                scene.image.paste(im, (x-68, 742))
+            if name == 'skip':
+                self.assertEqual(_skip_target(scene, True), (None, None))
+        self.assertEqual(_skip_target(scene, False), ('confirm', (1300, 762)))
+        self.assertEqual(_skip_target(EntranceFrame(scene.image.resize((960, 540)), []), True),
+                         ('confirm', (650, 381)))
+
     def test_only_clicks_top_left_skip_or_confirmed_story_popup(self):
         self.assertEqual(_skip_target(frame(('跳过', 75, 66)), False), ('skip', (110, 77)))
         self.assertEqual(_skip_target(frame(('跳过', 1000, 650)), False), (None, None))
@@ -59,6 +79,17 @@ class StoryTests(unittest.TestCase):
         self.assertEqual([call.args for call in controller.tap.call_args_list], [(113, 81), (1239, 695)])
         self.assertTrue(all(call.kwargs["foreground_only"] for call in controller.tap.call_args_list))
         worker.close.assert_called_once()
+
+    def test_light_skip_icon_at_fractional_scales(self):
+        scene = Image.new('RGB', (1920, 1080), (161, 177, 207))
+        with Image.open(Path(__file__).parents[1]/'templates/daily/story_skip_icon_light.png') as icon:
+            scene.paste(icon, (54, 160))
+        for width in (1280, 1536):
+            scaled = scene.resize((width, width*9//16))
+            action, point = _skip_target(EntranceFrame(scaled, []), False)
+            self.assertEqual(action, 'skip')
+            self.assertAlmostEqual(point[0], 78*width/1920, delta=2)
+            self.assertAlmostEqual(point[1], 184*width/1920, delta=2)
 
     def test_icon_only_skip_is_found_below_letterbox_and_ignores_right_side(self):
         template_path = Path(__file__).parents[1]/'templates/daily/story_skip_icon.png'

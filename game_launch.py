@@ -9,7 +9,7 @@ import time
 import winreg
 
 from PIL import Image, ImageChops, ImageStat
-from windows_client import ClientWindowController, user32, BlankGameCapture
+from windows_client import ClientWindowController, user32, BlankGameCapture, ClickTargetChanged
 from windows_ocr import WindowsOcr
 from tasks.daily_154 import Daily154Navigation
 from tasks.models import TaskNeedsReview
@@ -112,6 +112,8 @@ def decide(rows, channel=None, reward=False, selected=False):
     def find(pattern):
         hits = [pt for t, pt in rows if re.fullmatch(pattern, t)]
         return hits[0] if len(hits) == 1 else None
+    if channel == 'WeGame' and re.search(r'微信扫.{0,3}扫登录', text):
+        return '验证', None
     if re.search('扫码登录|扫描二维码|验证码|安全验证|账号密码登录|同意并继续|实名认证', text):
         return '验证', None
     if channel:
@@ -307,7 +309,7 @@ def wechat_dialog():
         buf = ctypes.create_unicode_buffer(1024)
         size = wintypes.DWORD(len(buf))
         if kernel.QueryFullProcessImageNameW(wintypes.HANDLE(handle), 0, buf, ctypes.byref(size)):
-            if Path(buf.value).name.lower() in ('weixin.exe', 'wechat.exe', 'wechatappex.exe', 'weixinappex.exe'):
+            if Path(buf.value).name.lower() in ('weixin.exe', 'wechat.exe', 'wechatappex.exe', 'weixinappex.exe', 'wegame.exe', 'wegameweb.exe'):
                 return hwnd
     finally:
         kernel.CloseHandle(wintypes.HANDLE(handle))
@@ -315,9 +317,24 @@ def wechat_dialog():
 
 
 def profile_permission(frame, ocr, stop):
+    import cv2
+    import numpy as np
     with Image.open(frame) as source:
-        w, h = source.size
-        image = source.convert('RGB').resize((450, 324))
+        image = source.convert('RGB')
+    w, h = image.size
+    left = top = 0
+    if abs(h/w-.72) > .05:
+        # An embedded consent card shares the login window with a second green button.
+        mask = cv2.inRange(np.asarray(image), (232, 232, 232), (255, 255, 255))
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        cards = [(x,y,cw,ch) for x,y,cw,ch in map(cv2.boundingRect, contours)
+                 if .22*w <= cw <= .65*w and abs(ch/cw-.72) < .035
+                 and abs(x+cw/2-w/2) < .1*w and abs(y+ch/2-h/2) < .1*h]
+        if len(cards) != 1:
+            return None
+        left, top, w, h = cards[0]
+        image = image.crop((left, top, left+w, top+h))
+    image = image.resize((450, 324))
     button = image.crop((30, 247, 220, 284))
     green = sum(g > 120 and g-r > 70 and g-b > 35 for r,g,b in button.getdata())
     if green < 4900 or abs(h/w-.72) > .05:
@@ -330,7 +347,7 @@ def profile_permission(frame, ocr, stop):
     button.resize((380, 74)).getchannel('R').point(lambda v: 255 if v < 160 else 0).save(crop)
     if [t for t, _ in lines(ocr.recognize(crop, cancelled=stop.is_set))] != ['允许']:
         return None
-    return round(w*125/450), round(h*265/324)
+    return left+round(w*125/450), top+round(h*265/324)
 
 
 def prepare(controller, config, stop, log, standalone):
@@ -367,119 +384,130 @@ def prepare(controller, config, stop, log, standalone):
         with tempfile.TemporaryDirectory(prefix='wwbs-launch-') as folder:
             frame = Path(folder)/'screen.png'
             while not stop.is_set() and time.monotonic() < deadline:
-                game = window()
-                if game:
-                    game_seen = True
-                if not game_seen and channel == 'WeGame' and login_clicked and not authorized:
-                    popup = wechat_dialog()
-                    if popup:
-                        launcher.hwnd = popup
-                        try:
-                            launcher.screencap(frame, foreground_only=True)
-                            point = profile_permission(frame, ocr, stop)
-                            if point and not stop.is_set() and wechat_dialog() == popup:
-                                launcher.screencap(frame, foreground_only=True)
-                                if (profile_permission(frame, ocr, stop) == point
-                                        and not stop.is_set() and wechat_dialog() == popup):
-                                    outcome = launcher.tap(*point, precise=True, verify_bounds=True, foreground_only=True)
-                                    authorized = not outcome.get('cancelled')
-                                    if authorized:
-                                        log('已允许 WeGame 使用微信昵称和头像。')
-                        except BlankGameCapture:
-                            pass
-                        stop.wait(.45)
-                        continue
-                hwnd = game or (window(channel) if channel and not game_seen else None)
-                if not hwnd:
-                    ready = 0
-                    stop.wait(.7)
-                    continue
-                client = controller if game else launcher
-                if client.hwnd != hwnd or user32.IsIconic(hwnd):
-                    ready = 0
-                    client.hwnd = hwnd
-                    client._focus_window()
-                    stop.wait(.6)
-                    continue
-                if not client.is_foreground():
-                    ready = 0
-                    stop.wait(.5)
-                    continue
-                if not game and last == '启动游戏':
-                    stop.wait(.6)
-                    continue
                 try:
-                    client.screencap(frame, foreground_only=True)
-                except BlankGameCapture:
-                    stop.wait(.6)
-                    continue
-                hud = game and Daily154Navigation._overworld_hud_ready(frame)
-                if not ocr:
-                    ocr = WindowsOcr()
-                source = None if game else channel
-                action, point = inspect_frame(frame, ocr, stop, source, reward, selected)
-                if login_clicked and action == '微信快捷登录':
-                    action, point = '验证', None
-                if hud and action == '进入游戏' and not point:
-                    ready += 1
-                    has_slot = (callable(getattr(type(controller), 'active_character_slot', None))
-                                and controller.active_character_slot(frame) is not None)
-                    if ready >= (2 if has_slot or not (channel or last) else 4):
-                        log('已确认大世界，启动流程结束。')
-                        return
-                    stop.wait(.18 if has_slot else .65)
-                    continue
-                ready = 0
-                if status != action and not (action == '选择鸣潮' and selections >= 3):
-                    status = action
-                    log('启动流程：'+('请手动完成登录或验证，完成后会继续。' if action=='验证' else '等待或识别'+action))
-                if action == '选择鸣潮' and selected:
-                    if selections >= 3:
-                        if status != '需手动选择':
-                            log('未确认鸣潮详情页，请手动选择鸣潮并启动，检测到游戏后将继续。')
-                            status = '需手动选择'
-                        stop.wait(1)
+                    game = window()
+                    if game:
+                        game_seen = True
+                    if not game_seen and channel == 'WeGame' and login_clicked and not authorized:
+                        popup = wechat_dialog()
+                        if popup:
+                            launcher.hwnd = popup
+                            try:
+                                launcher.screencap(frame, foreground_only=True)
+                                point = profile_permission(frame, ocr, stop)
+                                if point and not stop.is_set() and wechat_dialog() == popup:
+                                    launcher.screencap(frame, foreground_only=True)
+                                    if (profile_permission(frame, ocr, stop) == point
+                                            and not stop.is_set() and wechat_dialog() == popup):
+                                        outcome = launcher.tap(*point, precise=True, verify_bounds=True, foreground_only=True)
+                                        authorized = not outcome.get('cancelled')
+                                        if authorized:
+                                            log('已允许 WeGame 使用微信昵称和头像。')
+                            except BlankGameCapture:
+                                pass
+                            stop.wait(.45)
+                            continue
+                    hwnd = game or (window(channel) if channel and not game_seen else None)
+                    if not hwnd:
+                        ready = 0
+                        stop.wait(.7)
                         continue
-                    if time.monotonic() < retry_at:
+                    client = controller if game else launcher
+                    if client.hwnd != hwnd or user32.IsIconic(hwnd):
+                        ready = 0
+                        client.hwnd = hwnd
+                        client._focus_window()
+                        stop.wait(.6)
+                        continue
+                    if not client.is_foreground():
+                        ready = 0
                         stop.wait(.5)
                         continue
-                    last = None
-                if action == '点击连接' and last == action and connections < 3 and time.monotonic() >= reconnect_at:
-                    last = None
-                if point and action != last and not stop.is_set() and client.is_foreground():
-                    with Image.open(frame) as im:
-                        x, y = point
-                        region = (x-45,y-12,x+45,y+12)
-                        before = im.crop(region).convert('L')
-                        size = im.size
+                    if not game and last == '启动游戏':
+                        stop.wait(.6)
+                        continue
                     client.screencap(frame, foreground_only=True)
-                    with Image.open(frame) as im:
-                        if im.size != size:
-                            continue
-                        diff = ImageChops.difference(before, im.crop(region).convert('L'))
-                        if action != '领取月卡' and ImageStat.Stat(diff).mean[0] > 9:
-                            continue
-                    checked, updated = inspect_frame(frame, ocr, stop, source, reward, selected)
-                    if checked != action or not updated or max(abs(x-updated[0]), abs(y-updated[1])) > 4:
+                    hud = game and Daily154Navigation._overworld_hud_ready(frame)
+                    if not ocr:
+                        ocr = WindowsOcr()
+                    source = None if game else channel
+                    def identify():
+                        if source == 'WeGame' and login_clicked and not authorized:
+                            permission = profile_permission(frame, ocr, stop)
+                            if permission:
+                                return '允许 WeGame 使用微信昵称和头像', permission
+                        return inspect_frame(frame, ocr, stop, source, reward, selected)
+
+                    action, point = identify()
+                    if login_clicked and action == '微信快捷登录':
+                        action, point = '验证', None
+                    if hud and action == '进入游戏' and not point:
+                        ready += 1
+                        has_slot = (callable(getattr(type(controller), 'active_character_slot', None))
+                                    and controller.active_character_slot(frame) is not None)
+                        if ready >= (2 if has_slot or not (channel or last) else 4):
+                            log('已确认大世界，启动流程结束。')
+                            return
+                        stop.wait(.18 if has_slot else .65)
                         continue
-                    if stop.is_set():
-                        return
-                    if not user32.IsWindow(hwnd) or client.hwnd != hwnd or window(None if game else channel) != hwnd:
-                        continue
-                    outcome = client.tap(x, y, precise=True, verify_bounds=True, foreground_only=True)
-                    if not outcome.get('cancelled'):
-                        last = action
-                        if action == '点击连接':
-                            connections += 1
-                            reconnect_at = time.monotonic()+8
-                        login_clicked |= action == "微信快捷登录"
-                        if action == '选择鸣潮':
-                            selections += 1
-                            retry_at = time.monotonic()+6
-                            selected = True
-                        reward = action == '领取月卡'
-                        log('已点击：'+action)
-                stop.wait(.85)
+                    ready = 0
+                    if status != action and not (action == '选择鸣潮' and selections >= 3):
+                        status = action
+                        log('启动流程：'+('请手动完成登录或验证，完成后会继续。' if action=='验证' else '等待或识别'+action))
+                    if action == '选择鸣潮' and selected:
+                        if selections >= 3:
+                            if status != '需手动选择':
+                                log('未确认鸣潮详情页，请手动选择鸣潮并启动，检测到游戏后将继续。')
+                                status = '需手动选择'
+                            stop.wait(1)
+                            continue
+                        if time.monotonic() < retry_at:
+                            stop.wait(.5)
+                            continue
+                        last = None
+                    if action == '点击连接' and last == action and connections < 3 and time.monotonic() >= reconnect_at:
+                        last = None
+                    if point and action != last and not stop.is_set() and client.is_foreground():
+                        with Image.open(frame) as im:
+                            x, y = point
+                            region = (x-45,y-12,x+45,y+12)
+                            before = im.crop(region).convert('L')
+                            size = im.size
+                        client.screencap(frame, foreground_only=True)
+                        with Image.open(frame) as im:
+                            if im.size != size:
+                                continue
+                            diff = ImageChops.difference(before, im.crop(region).convert('L'))
+                            if action != '领取月卡' and ImageStat.Stat(diff).mean[0] > 9:
+                                continue
+                        checked, updated = identify()
+                        if checked != action or not updated or max(abs(x-updated[0]), abs(y-updated[1])) > 4:
+                            continue
+                        if stop.is_set():
+                            return
+                        if not user32.IsWindow(hwnd) or client.hwnd != hwnd or window(None if game else channel) != hwnd:
+                            continue
+                        outcome = client.tap(x, y, precise=True, verify_bounds=True, foreground_only=True)
+                        if not outcome.get('cancelled'):
+                            last = action
+                            if action == '点击连接':
+                                connections += 1
+                                reconnect_at = time.monotonic()+8
+                            authorized |= action == '允许 WeGame 使用微信昵称和头像'
+                            login_clicked |= action == "微信快捷登录"
+                            if action == '选择鸣潮':
+                                selections += 1
+                                retry_at = time.monotonic()+6
+                                selected = True
+                            reward = action == '领取月卡'
+                            log('已点击：'+action)
+                    stop.wait(.85)
+                except (BlankGameCapture, ClickTargetChanged) as exc:
+                    ready = 0
+                    if status != '重新定位':
+                        status = '重新定位'
+                        log(f'启动流程：画面切换，丢弃本次截图并重新定位窗口。{exc}')
+                    stop.wait(.45)
     except (RuntimeError, OSError) as error:
         if not stop.is_set():
             raise TaskNeedsReview(f"启动鸣潮中止：{error}") from error

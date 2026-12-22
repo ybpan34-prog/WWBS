@@ -144,6 +144,38 @@ class LaunchTests(unittest.TestCase):
                 reader.recognize.side_effect = [[line('WeGame客户端申请使用'), line(permission)], [line('允许')]]
                 self.assertEqual(g.profile_permission(frame, reader, Mock()), expected)
 
+    def test_embedded_consent_uses_card_coordinates(self):
+        import tempfile
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as folder:
+            frame = Path(folder)/'screen.png'
+            image = Image.new('RGB', (1200, 675), 'black')
+            image.paste('white', (375, 172, 825, 496))
+            image.paste((0, 192, 108), (405, 419, 595, 456))
+            image.paste((0, 192, 108), (474, 519, 727, 564))
+            image.save(frame)
+            reader = Mock()
+            with patch.object(g, 'lines', side_effect=[rows('WeGame客户端申请使用','你的昵称、头像'), rows('允许')]):
+                self.assertEqual(g.profile_permission(frame, reader, Mock()), (500,437))
+            for caption in ('使用微信扫一扫登录', '便用微信扫一一扫登录'):
+                self.assertEqual(g.decide(rows(caption), 'WeGame'), ('验证', None))
+
+    def test_focus_change_before_click_discards_stale_coordinates(self):
+        import threading
+        stop = threading.Event()
+        client = Mock(hwnd=42)
+        client.tap.side_effect = lambda *a, **kw: stop.set() or {}
+        def capture(path, **kw):
+            if client.screencap.call_count == 2:
+                raise g.ClickTargetChanged('焦点变化')
+            shutil.copyfile('assets/run-notice/daily-start.jpg',path)
+        client.screencap.side_effect = capture
+        actions = [('微信快捷登录', point) for point in [(410,320),(510,420),(510,420)]]
+        with patch.object(g, 'window', side_effect=lambda ch=None:42 if ch else None), patch.object(g, 'user32') as api, patch.object(g,'WindowsOcr'), patch.object(g, 'inspect_frame', side_effect=actions), patch.object(g,'choose',return_value=('WeGame',None)), patch.object(g,'ClientWindowController',return_value=client), patch.object(stop,'wait'):
+            api.IsIconic.return_value = False
+            g.prepare(Mock(), {}, stop, Mock(), True)
+        client.tap.assert_called_once_with(510,420,precise=True,verify_bounds=True,foreground_only=True)
+
     def test_login_verification_never_clicks(self):
         for text in ("扫码登录", "安全验证", "验证码"):
             self.assertEqual(g.decide(rows(text, "微信快捷登录"), "WeGame"), ("验证", None))
