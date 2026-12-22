@@ -1,7 +1,7 @@
 import threading
 import time
 import unittest
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import app
 from combat_rotation import IdleAttackWorker, RotationClock, new_module
@@ -30,12 +30,17 @@ class IdleCastRecoveryTests(unittest.TestCase):
         return runner, clock, idle
 
     def test_casts_resume_idle_without_accumulating_two_seconds_of_settle(self):
-        for kind in ('skill', 'ultimate', 'echo'):
+        for kind in ('skill', 'ultimate'):
             with self.subTest(kind=kind):
                 runner, clock, idle = self.runner_and_clock(kind)
-                action = clock.next_action(time.monotonic())
+                started = time.monotonic()
+                action = clock.next_action(started)
+                deadline = clock.visit_deadline
                 runner._run_rotation_action(action, clock, 'E', 'R', threading.Event(), threading.Lock())
-                runner._rotation_idle_worker.arm.assert_called_once_with(idle, clock.visit_deadline)
+                runner._rotation_idle_worker.arm.assert_called_once_with(idle, deadline, not_before=ANY)
+                ready = runner._rotation_idle_worker.arm.call_args.kwargs["not_before"]
+                self.assertGreaterEqual(ready, started + clock.module_gap)
+                self.assertLessEqual(ready, time.monotonic() + clock.module_gap)
                 self.assertFalse(any(call.args[0] > 0 for call in runner._sleep_interruptible.call_args_list))
 
     def test_explicit_wait_does_not_resume_idle_after_a_cast(self):
@@ -45,12 +50,13 @@ class IdleCastRecoveryTests(unittest.TestCase):
                                         'E', 'R', threading.Event(), threading.Lock())
             runner._rotation_idle_worker.arm.assert_not_called()
 
-    def test_disabled_idle_keeps_original_cast_settle(self):
+    def test_echo_has_no_cast_settle(self):
         runner, clock, _idle = self.runner_and_clock('echo')
         runner._rotation_idle_worker = None
         runner._run_rotation_action(clock.next_action(time.monotonic()), clock,
                                     'E', 'R', threading.Event(), threading.Lock())
-        runner._sleep_interruptible.assert_called_once_with(1.)
+        runner.controller.press_key.assert_called_once_with('Q', 120)
+        runner._sleep_interruptible.assert_not_called()
 
     def test_next_module_query_keeps_clicking_while_slow_and_actual_cast_pauses(self):
         runner, clock, idle = self.runner_and_clock('skill')
@@ -66,8 +72,8 @@ class IdleCastRecoveryTests(unittest.TestCase):
                                         'E', 'R', threading.Event(), lock)
             first = time.monotonic()
             # Stand in for a slow scheduler query while the independent worker runs.
-            time.sleep(.25)
-            self.assertGreaterEqual(len([t for t in clicks if t > first]), 5)
+            time.sleep(clock.module_gap + .25)
+            self.assertGreaterEqual(len([t for t in clicks if t > first + clock.module_gap]), 5)
             checked = []
             def cast(_key, _duration):
                 before = len(clicks)

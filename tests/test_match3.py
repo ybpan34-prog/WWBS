@@ -102,7 +102,7 @@ class Match3Tests(unittest.TestCase):
             session.run(30)
         runner.controller.swipe.assert_not_called()
 
-    def test_dry_run_and_shortcut_do_not_change_the_board_or_shutdown(self):
+    def test_dry_run_does_not_change_board_and_removed_shortcut_is_unavailable(self):
         runner = app.TaskRunner(Mock(), Mock(), dry_run=True)
         runner.warning = Mock()
         session = Match3Session(runner)
@@ -110,18 +110,7 @@ class Match3Tests(unittest.TestCase):
         session.status = Mock()
         session.run(30)
         runner.controller.swipe.assert_not_called()
-        ui = app.App.__new__(app.App)
-        ui.dry_run = Mock()
-        ui._ensure_admin_for_real_run = Mock(return_value=True)
-        ui._start_worker, ui._log, ui._pet_feedback, ui._event_line = Mock(), Mock(), Mock(), Mock()
-        ui._start_match3_puzzle()
-        task = ui._start_worker.call_args.args[0][0]
-        self.assertEqual(task.steps[0].action, 'match3_puzzle')
-        self.assertTrue(app.App._is_dedicated_launcher_task(task))
-        ui._last_started_tasks = [task]
-        with patch('app.subprocess.Popen') as launch:
-            ui._handle_successful_task_completion()
-        launch.assert_not_called()
+        self.assertFalse(hasattr(app.App, '_start_match3_puzzle'))
 
     def test_stop_after_fresh_capture_prevents_drag(self):
         runner = app.TaskRunner(Mock(), Mock(), dry_run=False, stop_event=threading.Event())

@@ -15,9 +15,12 @@ def content(preset):
         'modules': [{key: m[key] for key in ('kind', 'slot', 'value', 'interval')} for m in preset['modules']]}
 
 
+CURRENT_SEED = '【暗散维】WWBS6.AYVFcx5XoUQnueSSX2NgZeACYSlPRiNWLmcGVi4XBuY2BkYgl7eVgZGfIZCBMZLRaBoDK5AUnc7AKs-UyWi0jIFLN5GBeTkDl6qSHgD-_lnh'
+
+
 class DefaultAxisTests(unittest.TestCase):
     def test_factory_axis_is_exactly_the_supplied_seed(self):
-        self.assertEqual(content(default_store()['presets'][0]), content(decode_seed(SEED)))
+        self.assertEqual(content(default_store()['presets'][0]), content(decode_seed(CURRENT_SEED)))
 
     def test_only_untouched_previous_default_is_upgraded_and_modes_are_preserved(self):
         with tempfile.TemporaryDirectory() as directory:
