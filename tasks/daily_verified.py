@@ -59,6 +59,11 @@ class VerifiedDailyNavigation(Daily154Navigation):
     def _world(self, path):
         if not self._runner._overworld_hud_ready(path):
             return False
+        if (callable(getattr(type(self.controller), 'active_character_slot', None))
+                and self.controller.active_character_slot(path) is not None
+                and not self._runner._daily_combat_visible(path)
+                and self._runner._read_daily_settlement(path) is None):
+            return True
         # Team portraits and the pale action buttons can satisfy the coarse HUD
         # brightness checks, regardless of which characters occupy the slots.
         if team_start_target(path) is not None:
@@ -286,15 +291,25 @@ class VerifiedDailyNavigation(Daily154Navigation):
         return title, None
 
     def _enter_zone(self, zone_template):
+        candidate = None
+
         def source_action(path):
+            nonlocal candidate
+            previous, candidate = candidate, None
             if team_start_target(path) is not None or not tacet_card_list_present(path):
-                return False
-            if not self._runner._guide_tacet_section_selected(path, self._ratio_point(path, 0, .73)[1]):
                 return False
             with Image.open(path) as image:
                 width, height = image.size
-            _title, point = self._locate_zone_row(path, zone_template, width, height)
-            return point is not None and self._tap(point)
+            if not self._runner._guide_tacet_section_selected(path, round(height*.73)):
+                return False
+            _, point = self._locate_zone_row(path, zone_template, width, height)
+            if point is None:
+                return False
+            # The list can keep moving after the last wheel event.
+            if previous is None or max(abs(a-b) for a, b in zip(previous, point)) > max(3, round(height*.005)):
+                candidate = point
+                return False
+            return self._tap(point)
         return self._checks.transition('进入所选无音区的队伍页面',
             lambda p: self._restart_battle_visible(p) or self._start_target(p) is not None,
             source_action, timeout=35, capture=lambda path: self._capture_for_matching(path, loading=True))
@@ -328,9 +343,16 @@ class VerifiedDailyNavigation(Daily154Navigation):
             return self._panel(path) and self._tap(self._ratio_point(path, .039, .174))
         return self._checks.transition('打开活跃度领取页面', self._activity_ready, select, max_actions=5)
 
+    def _confirm_daily_exit_if_present(self, timeout=3.):
+        if getattr(self, '_exit_verified', False):
+            return True
+        return super()._confirm_daily_exit_if_present(timeout)
+
     def _collect_daily_activity_rewards(self):
         self.log('    无音区结算完成，进入活跃行迹领取任务与里程碑奖励。')
-        if not self._open_terminal_destination('索拉指南') or self.stop_event.is_set():
+        direct = getattr(self, '_exit_verified', False)
+        self._exit_verified = False
+        if not self._open_terminal_destination('索拉指南', open_terminal_directly=direct) or self.stop_event.is_set():
             return
         if not self._open_activity_page():
             return
@@ -450,8 +472,9 @@ class VerifiedDailyNavigation(Daily154Navigation):
         elif template_name == 'exit_instance.png':
             def recover(path):
                 return self._tap(self._ratio_point(path, .657, .628)) if self._daily_exit_confirmation_present(path) else False
-            return self._checks.transition('退出副本并回到大世界', self._world, source_action,
-                                           timeout=45, recovery=recover)
+            self._exit_verified = self._checks.transition('退出副本并回到大世界', self._world, source_action,
+                                                         timeout=45, recovery=recover)
+            return self._exit_verified
         elif template_name == 'one_click_claim.png':
             def claim_finished(path):
                 return (self._radio_obtained_confirmation(path) is None
@@ -525,7 +548,53 @@ class VerifiedDailyNavigation(Daily154Navigation):
             return
         self._continue_daily_from_open_guide_page()
 
-    def _continue_daily_from_open_guide_page(self):
+    def try_weekly_entry(self, weekly, *, check_only=False):
+        """Handle standalone launches outside the park. Unknown pages stay with the park runner."""
+        from game_launch import login_screen
+        path = self._checks.screenshot
+        matcher = self._runner.matcher
+        previous = matcher.templates_dir
+        matcher.templates_dir = ROOT/'templates/daily'
+        try:
+            for frame in range(2):
+                if self.stop_event.is_set():
+                    return True
+                self._capture_for_matching(path)
+                if self.stop_event.is_set():
+                    return True
+                # The bright park home screen also passes the coarse world HUD check.
+                if weekly is not None:
+                    with Image.open(path) as image:
+                        w, h = image.size
+                    if (weekly._find_daily_template('menu1.png', threshold=.78,
+                            region=(int(w*.70), int(h*.76), w, h), scales=[w/1920], screenshot=path)
+                            or weekly._find_weekly_saved_button(path, w, h)):
+                        return False
+                if self._terminal(path):
+                    page = 'terminal'
+                elif self._panel(path):
+                    page = 'guide'
+                elif self._world(path) and not login_screen(path):
+                    slot = getattr(type(self.controller), 'active_character_slot', None)
+                    if callable(slot) and self.controller.active_character_slot(path) is None:
+                        return False
+                    page = 'world'
+                else:
+                    return False
+                if frame == 0:
+                    first = page
+                    self._sleep_interruptible(.2)
+                elif page != first:
+                    return False
+            self.log('    周常：从当前界面进入索拉指南，检查周度游历。')
+            if page != 'guide' and not self._open_terminal_destination('索拉指南'):
+                return True
+            self._continue_daily_from_open_guide_page(weekly, check_only=check_only)
+            return True
+        finally:
+            matcher.templates_dir = previous
+
+    def _continue_daily_from_open_guide_page(self, weekly=None, *, check_only=False):
         vision = WeeklyRewardsVision(ROOT/'templates/weekly')
         state = ['']
         def classify(screen):
@@ -547,9 +616,16 @@ class VerifiedDailyNavigation(Daily154Navigation):
             return
         if self.stop_event.is_set():
             return
+        if check_only:
+            status = '已完成' if state[0] == 'completed' else '未完成'
+            self.log(f'周常入口检查成功：周度游历{status}，保留指南页面，未开始游园。')
+            return
         if state[0] == 'completed':
             self.log('任务完成：周常已完成')
             self._close_page()
+        elif weekly is not None:
+            self.log('    已确认周度游历未完成，按本次选择的轮数启动幻梦游园。')
+            weekly.start_from_guide()
         else:
             self.log('    已复核周度游历仍未完成，接入1.5.0周常流程。')
             self._start_weekly_travel_from_selected_page()
@@ -636,7 +712,7 @@ class VerifiedDailyNavigation(Daily154Navigation):
                 if .34 <= row_y <= .66:
                     self._sleep_interruptible(.35)
                     continue
-                scroll = 120 if row_y < .34 else -120
+                scroll = 240 if row_y < .34 else -240
             else:
                 if stationary >= 2:
                     if reversed_search:
@@ -656,7 +732,7 @@ class VerifiedDailyNavigation(Daily154Navigation):
                         fine_search |= abs(distance) <= 2 or direction != search_direction
                         search_direction = direction
                         break
-                step = 120 if fine_search else 480 if fast_search else 240
+                step = 240 if fine_search else 960 if fast_search else 480
                 scroll = step * search_direction
             x, y = round(width*.91), round(height*.60)
             if hasattr(self.controller, 'screenshot_to_client'):

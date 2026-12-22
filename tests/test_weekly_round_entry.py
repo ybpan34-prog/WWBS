@@ -27,6 +27,43 @@ class RoundEntryTests(unittest.TestCase):
         self.runner = WeeklyRuntime(Mock(), Mock(), dry_run=False)
         self.runner._sleep_interruptible = Mock()
 
+    def test_unanswered_day_click_retries_once_then_accepts_cards(self):
+        runner = self.runner
+        match = next_day_match(BOARD)
+        day = Step(action='tap_image', template='menu3.png')
+        cards = Step(action='tap_image', template='menu4.png')
+        runner._last_frame = BOARD
+        runner._click_cycle_template(day, *match.center)
+        runner.controller.screencap.side_effect = lambda path, **kw: shutil.copyfile(BOARD, path)
+        runner._find_image = Mock(side_effect=[RuntimeError(), RuntimeError(), (10, 12, .97)])
+        with patch('tasks.weekly_runtime_150.APP_DIR', self.folder):
+            self.assertEqual(runner._wait_for_cycle_template(cards, day), (10, 12, .97))
+        self.assertEqual(runner.controller.tap.call_count, 2)
+        runner.controller.tap.assert_called_with(*match.center)
+
+    def test_changed_day_or_hidden_board_does_not_repeat_click(self):
+        runner = self.runner
+        runner._day_before_click = runner._day_signature(BOARD)
+        day = Step(action='tap_image', template='menu3.png')
+        with Image.open(BOARD) as image:
+            image.paste('black', (110, 106, 260, 185))
+            image.save(self.screen)
+        for source in (self.screen, CARDS):
+            runner.controller.screencap.side_effect = lambda path, **kw: shutil.copyfile(source, path)
+            with patch('tasks.weekly_runtime_150.APP_DIR', self.folder):
+                runner._retry_day(day, {day.template: next_day_match(BOARD)})
+        runner.controller.tap.assert_not_called()
+
+    def test_skip_aliases_retry_only_twice(self):
+        runner = self.runner
+        runner._find_image = Mock(side_effect=RuntimeError())
+        runner._probe_neighbors = Mock(return_value={name: Mock(center=(70, 80))
+                                                   for name in ('menu4.png', 'menu6.png')})
+        with self.assertRaises(TaskSafetyStop):
+            runner._wait_for_cycle_template(Step(action='tap_image', template='menu5.png'),
+                                            Step(action='tap_image', template='menu4.png'))
+        self.assertEqual(runner.controller.tap.call_count, 2)
+
     def test_title_without_action_is_not_a_round_entry(self):
         with Image.open(BOARD) as image:
             image.paste('black', (1410, 770, 1920, 1080))

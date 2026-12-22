@@ -223,11 +223,11 @@ def convert_settings(name: str, raw):
             if key in data:
                 data[key] = ClientWindowController.normalize_input_binding(str(data[key]))
     elif name == 'theme-settings.json':
-        if data.get('theme') not in {'simple', 'daniya', 'aemeath', 'jingran', 'cartethyia', 'xiuan'}:
+        if data.get('theme') not in {'simple', 'orange', 'daniya', 'aemeath', 'jingran', 'cartethyia', 'xiuan'}:
             raise ValueError('无法识别原版本的主题')
         data.update(explicit=True, source='theme-picker')
     elif name == 'pet-settings.json':
-        if data.get('pet') not in {'daniya', 'aemeath', 'jingran', 'cartethyia', 'xiuan'}:
+        if data.get('pet') not in {'orange', 'daniya', 'aemeath', 'jingran', 'cartethyia', 'xiuan'}:
             raise ValueError('无法识别原版本的桌宠')
     elif name == 'pet-display-settings.json' and 'percent' in data:
         value = float(str(data['percent']).rstrip('%'))

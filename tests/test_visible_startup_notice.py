@@ -45,6 +45,25 @@ class VisibleStartupNoticeTests(unittest.TestCase):
                     root.after_cancel(timeout)
                 root.destroy()
 
+    def test_launch_after_elevation_does_not_wait_for_game_it_needs_to_start(self):
+        with patch.object(app.sys, 'argv', ['app.py', '--run', 'daily']):
+            _, args = app.App._elevated_launch_command(resume_launch=True)
+        self.assertIn('--run launch_game', args)
+        self.assertNotIn('--run daily', args)
+        self.assertEqual(args.count('--admin-restarted'), 1)
+        ui = app.App.__new__(app.App)
+        ui.root, ui.worker, ui._log = Mock(), None, Mock()
+        ui.target_mode = Mock()
+        ui.target_mode.get.return_value = 'client'
+        launch = Mock()
+        ui._quick_task_commands = {'launch_game': ('启动鸣潮', launch)}
+        ui._cli_run_request = app._parse_cli_args(['--run', 'launch_game'])
+        with patch.object(app, 'ClientWindowController') as controller:
+            self.assertTrue(ui._schedule_cli_task())
+            ui.root.after_idle.call_args.args[0]()
+            controller.assert_not_called()
+            launch.assert_called_once_with()
+
     def test_cli_waits_for_window_and_dispatches_once_after_delay(self):
         ui = app.App.__new__(app.App)
         ui.root = Mock()

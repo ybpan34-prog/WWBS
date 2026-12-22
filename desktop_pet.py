@@ -70,6 +70,8 @@ class DesktopPet:
     ):
         self.root = root
         self.frames_dir = Path(frames_dir)
+        self.rolls = self.frames_dir.parent.name == "orange-chibi"
+        self._roll = None
         self.scale = scale
         self.commands = commands or {}
         self.pet_name = pet_name
@@ -158,6 +160,8 @@ class DesktopPet:
             if command is not None:
                 self.menu.add_command(label=label, command=command)
         self.menu.add_separator()
+        if self.rolls:
+            self.menu.add_command(label="滚一圈", command=self._start_roll)
         if self.butterfly_frames:
             self.menu.add_command(label="化蝶飞行", command=self._start_butterfly_flight)
         self.look_enabled_var = None
@@ -438,6 +442,9 @@ class DesktopPet:
         if getattr(self, "_butterfly_flight", None) is not None and self._animate_butterfly():
             self._animation_job = self.window.after(33, self._animate)
             return
+        if getattr(self, "_roll", None):
+            self._animation_job = self.window.after(32, self._animate)
+            return
         sequence = self.frames[self.state]
         look_frame = self._pointer_look_frame()
         airborne_frame = (
@@ -467,6 +474,9 @@ class DesktopPet:
         self._animation_job = self.window.after(delay, self._animate)
 
     def play(self, state: str):
+        if getattr(self, "_roll", None) and state != self.state:
+            self._cancel_move()
+            self._schedule_roam(3500)
         if state in self.frames and self._end_butterfly_flight():
             self._schedule_roam(3500)
         if state == "jumping" and self.forward_jump_enabled and not self._airborne:
@@ -946,6 +956,9 @@ class DesktopPet:
         if (monotonic() >= getattr(self, "_next_butterfly_at", math.inf)
                 and self.state == "idle" and self._bubble_job is None and self._start_butterfly_flight()):
             return
+        if getattr(self, "rolls", False):
+            self._start_roll()
+            return
         direction = random.choice((-1, 1))
         screen_w = self.root.winfo_screenwidth()
         x = self.window.winfo_x()
@@ -966,6 +979,38 @@ class DesktopPet:
             self.play(f"running-{side}")
         self._move_tick()
 
+    def _start_roll(self):
+        if self._roll or self.dragging or self.working or not self.visible:
+            return
+        self._cancel_roam()
+        self.window.update_idletasks()
+        x = self.window.winfo_x()
+        limit = max(0, self.root.winfo_screenwidth() - self.width)
+        x = max(0, min(limit, x))
+        distance = round(math.tau * self.width * 72 / 224)
+        choices = [d for d in (-1, 1) if 0 <= x + d * distance <= limit]
+        direction = random.choice(choices) if choices else (1 if x <= limit/2 else -1)
+        distance = min(distance, limit-x if direction > 0 else x)
+        self._facing_direction = direction
+        self.play("running-right" if direction > 0 else "running-left")
+        self._roll = (monotonic(), x, direction * distance)
+        self._roll_tick()
+
+    def _roll_tick(self):
+        start, x, dx = self._roll
+        t = min(1., (monotonic()-start)/1.85)
+        phase = t*t*(3-2*t)
+        frames = self.frames["running-right" if dx >= 0 else "running-left"]
+        self.canvas.itemconfigure(self.image_item, image=frames[round(phase*len(frames)) % len(frames)])
+        self.window.geometry(f"+{round(x+dx*phase)}+{self.window.winfo_y()}")
+        self._position_bubble()
+        if t < 1:
+            self._move_job = self.window.after(22, self._roll_tick)
+        else:
+            self._move_job = self._roll = None
+            self.play("idle")
+            self._schedule_roam(random.randint(3200, 6200))
+
     def _move_tick(self):
         if self._move_remaining <= 0 or self.dragging or self.working or not self.roaming:
             self._move_job = None
@@ -980,6 +1025,10 @@ class DesktopPet:
         self._move_job = self.window.after(45, self._move_tick)
 
     def _cancel_move(self):
+        if getattr(self, "_roll", None):
+            self._roll = None
+            self.state = "idle"
+            self.frame_index = 0
         if self._move_job:
             try:
                 self.window.after_cancel(self._move_job)

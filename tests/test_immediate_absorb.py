@@ -88,7 +88,7 @@ class ImmediateAbsorbTests(unittest.TestCase):
     def test_confirmed_bar_disappearance_goes_to_collection_without_more_attack_inputs(self):
         runner = app.TaskRunner(Mock(), Mock(), dry_run=False)
         runner.max_cycles = 1
-        runner._inspect_4c_battle_state = Mock(side_effect=[True, False, False])
+        runner._inspect_4c_battle_state = Mock(side_effect=[True] + [False] * 6)
         runner._collect_4c_reward = Mock()
         runner._sleep_interruptible = Mock()
         runner._run_rotation_action = Mock(return_value=True)

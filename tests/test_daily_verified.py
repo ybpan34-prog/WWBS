@@ -68,7 +68,7 @@ class DailyVerifiedTests(unittest.TestCase):
         with patch('tasks.daily_verified.Image.open') as image_open:
             image_open.return_value.__enter__.return_value = Image.new('RGB', (1920, 1080))
             self.assertTrue(nav._open_daily_tacet_field('zone_luori_diyu.png'))
-        self.assertEqual(runner.controller.wheel_at.call_args_list, [unittest.mock.call(1747, 648, -120)] * 3)
+        self.assertEqual(runner.controller.wheel_at.call_args_list, [unittest.mock.call(1747, 648, -240)] * 3)
         runner._enter_zone.assert_called_once_with('zone_luori_diyu.png')
         self.assertEqual(runner._capture_size.call_count, 4)
 
@@ -226,6 +226,35 @@ class DailyVerifiedTests(unittest.TestCase):
                 title, point = nav._locate_zone_row(path, 'zone_luori_diyu.png', 1920, 1080)
                 self.assertEqual(point, expected)
                 self.assertEqual(title is None, expected is None)
+    def test_enter_zone_tracks_scrolling_list_then_clicks_only_stable_target(self):
+        nav, runner = self.navigation()
+        root = Path(__file__).parents[1]
+        runner.matcher.templates_dir = root/'templates/daily'
+        runner._fast_scales = lambda: [1]
+        runner._sleep_interruptible = Mock()
+        runner._restart_battle_visible = Mock(return_value=False)
+        fixtures = root/'tests/fixtures'
+        with tempfile.TemporaryDirectory() as folder:
+            nav._checks.screenshot = Path(folder)/'frame.png'
+            frames = iter([7, 92, 19, 19, None, None])
+
+            def capture(path, **kwargs):
+                second = next(frames)
+                if second is None:
+                    path.write_bytes((fixtures/'daily-team-start-full-reported.png').read_bytes())
+                    return
+                with Image.open(fixtures/'daily-tacet-selected-reported.png') as base, Image.open(
+                        fixtures/f'daily-tacet-video-list-{second}.png') as rows:
+                    frame = base.convert('RGB').resize((1920, 1080))
+                    frame.paste(rows.crop((680, 0, 1920, 1080)), (680, 0))
+                    frame.save(path)
+                runner.controller.tap.assert_not_called()
+
+            runner._capture_for_matching = capture
+            self.assertTrue(nav._enter_zone('zone_luori_diyu.png'))
+            runner.controller.tap.assert_called_once_with(1747, 512)
+            runner.controller.press_key.assert_not_called()
+
     def test_full_reported_frame_clicks_button_center_at_window_scales(self):
         nav, runner = self.navigation()
         fixture = Path(__file__).parent/'fixtures/daily-team-start-full-reported.png'

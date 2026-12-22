@@ -15,7 +15,7 @@ class Combat4CTests(unittest.TestCase):
         self.assertEqual(app.TaskRunner.MAIN_Q_INTERVAL, 20.0)
         self.assertEqual(app.TaskRunner.COMBAT_ULTIMATE_INTERVAL, 15.0)
         self.assertLess(app.TaskRunner.REWARD_INITIAL_CHECK_DELAY, 0.2)
-        self.assertEqual(app.TaskRunner.EMPTY_HEALTH_CONFIRMATIONS, 3)
+        self.assertEqual(app.TaskRunner.EMPTY_HEALTH_CONFIRMATIONS, 7)
         self.assertLessEqual(app.TaskRunner.BOSS_HEADER_CHECK_INTERVAL, 0.2)
         self.assertEqual(app.TaskRunner.DAILY_BATTLE_END_CHECK_INTERVAL, 1.0)
 

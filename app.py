@@ -116,7 +116,7 @@ DEFAULT_CONFIG = USER_SETTINGS_DIR / "weekly_tasks.json"
 TEMPLATES_DIR = APP_DIR / "templates"
 DEFAULT_GROUP_KEY = "default"
 APP_ICON = APP_DIR / "wwbs.ico"
-APP_VERSION = "1.6.9"
+APP_VERSION = "1.7.0"
 APP_BUILD = 1
 FREE_NOTICE = "B站作者：屑饼干吃腻了，本工具完全免费，请勿付费购买，谨防诈骗"
 COMBAT_PRESETS_CONFIG = (Path(sys.executable).resolve().parent
@@ -213,6 +213,7 @@ UPDATE_NOTICE = """v1.3.5 更新内容
 2. 请将游戏窗口调整为 1920*1080p 或等比例缩放。
 3. 请先完成周本的新手教程，并将速度调整至 MAX。"""
 UPDATE_HISTORY = [
+    ('v1.7.0', (APP_DIR / 'release-notes-v1.7.0.md').read_text(encoding='utf-8').strip()),
     ('v1.6.9', (APP_DIR / 'release-notes-v1.6.9.md').read_text(encoding='utf-8').strip()),
     ('v1.6.8', (APP_DIR / 'release-notes-v1.6.8.md').read_text(encoding='utf-8').strip()),
     ('v1.6.7', (APP_DIR / 'release-notes-v1.6.7.md').read_text(encoding='utf-8').strip()),
@@ -792,7 +793,21 @@ XIUAN_COLORS = {
     "danger": "#ec909b",
     "preview": "#050c1a",
 }
+SIGRIKA_COLORS = {
+    "app_bg": "#fff4e5", "panel": "#fffdfa", "panel_alt": "#ffeed8",
+    "line": "#cb9366", "line_soft": "#ebceb0", "text": "#46271f",
+    "muted": "#80543f", "primary": "#b34c17", "primary_hover": "#953b12",
+    "danger": "#b62e39", "preview": "#1f1721",
+}
 THEME_DEFINITIONS = {
+    "orange": {
+        "pack": APP_DIR / "optional-themes" / "sigrika-theme.wwbstheme",
+        "manifest_id": "sigrika-sunrise", "name": "西格莉卡主题",
+        "colors": SIGRIKA_COLORS, "banner_title": "西格莉卡",
+        "banner_subtitle": "“西格莉卡”，又或者是……“未来的秘日六席”？\n对于你来说，更喜欢哪个名字呢？",
+        "banner_overlay": (255, 242, 218, 230), "banner_text": "#723011",
+        "banner_muted": "#563629", "focus_y": 0.49,
+    },
     "daniya": {
         "pack": DANIYA_THEME_PACK,
         "manifest_id": "daniya-pink",
@@ -856,6 +871,12 @@ THEME_DEFINITIONS = {
 }
 # Keep the original appearance until the user chooses a mode.
 APPEARANCE_PALETTES = {
+    "orange": ("light", SIGRIKA_COLORS, {
+        "app_bg": "#19141d", "panel": "#271e28", "panel_alt": "#352731",
+        "line": "#96654f", "line_soft": "#594048", "text": "#fff3de",
+        "muted": "#e5bea3", "primary": "#ffac63", "primary_hover": "#ffc186",
+        "danger": "#ff9498", "preview": "#100d16",
+    }),
     "simple": ("light", SIMPLE_COLORS,
         {
             "app_bg": "#111419", "panel": "#1a1e25", "panel_alt": "#222832",
@@ -908,7 +929,17 @@ def theme_palette(theme_id: str, preferred_mode: str | None) -> tuple[str, dict[
     return mode, default_colors if mode == default_mode else alternate_colors
 
 
+import orange_persona
+
 PET_DEFINITIONS = {
+    "orange": {
+        "name": "西格莉卡", "frames": APP_DIR / "pet-assets" / "orange-chibi" / "frames",
+        "scale": 1.0, "alpha_cutoff": 128,
+        "event_line": orange_persona.event_line, "idle_line": orange_persona.idle_line,
+        "welcome_dialogue": lambda: "前辈，你回来啦！",
+        "bubble_palette": {"body":"#fff7e6","outline":"#df8f43","badge":"#cd6124",
+                           "text":"#663416","shadow":"#ae734d","badge_outline":"#bd541d"},
+    },
     "daniya": {
         "name": "达妮娅",
         "frames": APP_DIR / "pet-assets" / "pink-lace-chibi" / "frames",
@@ -999,6 +1030,7 @@ PET_DEFINITIONS = {
 }
 
 PET_AGENT_PROMPT_LAYERS = {
+    "orange": orange_persona.PROMPTS,
     "daniya": (daniya_system_prompt, daniya_character_prompt, daniya_personality_prompt, daniya_dialogue_prompt),
     "aemeath": (aemeath_system_prompt, aemeath_character_prompt, aemeath_personality_prompt, aemeath_dialogue_prompt),
     "jingran": (jingran_system_prompt, jingran_character_prompt, jingran_personality_prompt, jingran_dialogue_prompt),
@@ -1017,6 +1049,7 @@ PET_AGENT_PROMPT_LAYERS = {
 }
 
 PET_AGENT_FALLBACKS = {
+    "orange": orange_persona.reply,
     "daniya": daniya_respond_to_user,
     "aemeath": lambda message: aemeath_respond_to_user(message).text,
     "jingran": lambda message: jingran_respond_to_user(message).text,
@@ -1033,6 +1066,11 @@ AGENT_TASK_LABELS = {
 }
 
 PET_AGENT_DIALOG_THEMES = {
+    "orange": {
+        "background": "#fff8eb", "header": "#ffe4ba", "title": "#68351e", "muted": "#885537",
+        "border": "#e6aa6f", "editor": "#ffffff", "accent": "#af4e14", "accent_active": "#903906",
+        "cancel": "#ffeacc", "cancel_text": "#63371e", "subtitle": "前辈，今天想一起探索什么？",
+    },
     "daniya": {
         "background": "#fff3fa", "header": "#f7dbea", "title": "#713954", "muted": "#9b6480",
         "border": "#df8fbc", "editor": "#fffafd", "accent": "#d75f9d", "accent_active": "#bd4f89",
@@ -1063,8 +1101,19 @@ PET_AGENT_DIALOG_THEMES = {
 COLORS = dict(SIMPLE_COLORS)
 ADDABLE_ROTATION_ACTIONS = {kind: spec for kind, spec in ACTION_SPECS.items()
                            if kind not in {"skill", "ultimate", "echo"}}
+def needs_style_guide(folder):
+    return not any((folder/name).exists() for name in (
+        "style-guide.done", "local-settings-import.json", "local-settings-discovery.json",
+        "theme-settings.json", "pet-settings.json", "pet-display-settings.json", "update-notice.json"))
+
+
+def _active_persona(ui):
+    return getattr(ui, "_sigrika", None) or getattr(ui, "_shouanren", None)
+
+
 class App:
     def __init__(self, root: Tk, cli_request=None):
+        self._first_style = needs_style_guide(USER_SETTINGS_DIR)
         self._cli_run_request = cli_request
         self.root = root
         try:
@@ -1076,6 +1125,8 @@ class App:
         self.pet_id = self._select_startup_pet(preferred_pet_id, self.theme_id)
         self.pet_definition = PET_DEFINITIONS[self.pet_id]
         self.pet_name = str(self.pet_definition["name"])
+        self._sigrika = (orange_persona.Persona(USER_SETTINGS_DIR / orange_persona.STATE_FILE)
+                         if self.pet_id == "orange" else None)
         self._shouanren = (xiuan_persona.Persona(USER_SETTINGS_DIR / xiuan_persona.STATE_FILE)
                           if self.pet_id == "xiuan" else None)
         self.appearance_mode, palette = theme_palette(
@@ -1166,8 +1217,8 @@ class App:
             character_name=self.pet_name,
             fallback_reply=PET_AGENT_FALLBACKS[self.pet_id],
             bridge=self.sillytavern_bridge,
-            **({"persona_context": self._shouanren.context,
-                "reply_filter": xiuan_persona.allow_reply} if self._shouanren else {}),
+            **({"persona_context": _active_persona(self).context,
+                "reply_filter": orange_persona.allow_reply if self._sigrika else xiuan_persona.allow_reply} if _active_persona(self) else {}),
         )
         self._agent_chat_busy = False
         self.chat_history = ChatHistory(USER_SETTINGS_DIR / "pet-chat-history.json")
@@ -1270,6 +1321,11 @@ class App:
         if not ('--admin-restarted' in sys.argv and is_running_as_admin()):
             self.root.after(300, self._show_startup_notice_once)
         if getattr(sys, 'frozen', False) and not os.environ.get('WWBS_UPDATE_READY'):
+            if (Path(os.environ.get("LOCALAPPDATA", ".")) / "WWBS" / "desktop-health.txt").is_file():
+                try:
+                    subprocess.Popen([str(APP_DIR / "WWBSDesktop.exe"), "--boot"])
+                except OSError:
+                    self._log("未能启动分身环境诊断。")
             self.root.after(1200, self._startup_detect_local_settings)
             self.root.after(2500, lambda: self._check_for_updates(automatic=True))
 
@@ -1279,6 +1335,11 @@ class App:
             return False
         self._cli_run_request = None
         task = self._quick_task_commands.get(request.run)
+        if request.run == 'weekly_entry_check':
+            def check_entry():
+                self.dry_run.set(False)
+                self._start_worker([WeeklyTask(name='周常入口检查', steps=[Step(action='weekly_entry_check')])])
+            task = ('周常入口检查（仅确认进度，不开局）', check_entry)
         if task is None:
             options = '、'.join(sorted(self._quick_task_commands))
             self._log(f'命令行任务未知：{request.run}。可用任务：{options}。')
@@ -1292,7 +1353,7 @@ class App:
             run_task = lambda: self._start_custom_4c(ask_count=False)
         deadline = time.monotonic() + request.run_wait
         detected_at = None
-        self._log(f'命令行任务「{title}」已排队，等待游戏窗口。')
+        self._log(f'命令行任务「{title}」已排队。' if request.run == 'launch_game' else f'命令行任务「{title}」已排队，等待游戏窗口。')
 
         def poll_window():
             nonlocal detected_at
@@ -1300,7 +1361,8 @@ class App:
                 self._log(f'命令行任务「{title}」已取消：程序正在执行其他操作。')
                 return
             try:
-                ClientWindowController(self.window_title.get()).connect()
+                if request.run != 'launch_game':
+                    ClientWindowController(self.window_title.get()).connect()
             except RuntimeError:
                 detected_at = None
                 if time.monotonic() >= deadline:
@@ -1469,12 +1531,12 @@ class App:
     def _save_pet_visibility(self, visible: bool) -> None:
         self.pet_visible = bool(visible)
         self._save_pet_display_settings(visible=self.pet_visible)
-        persona = getattr(self, "_shouanren", None)
+        persona = _active_persona(self)
         if persona is not None:
             if not self.pet_visible:
                 persona.depart()
             elif self.desktop_pet is not None:
-                self._show_shouanren_welcome()
+                self._show_persona_welcome()
 
     def _current_cartethyia_agent_config(self) -> LocalAgentConfig:
         return LocalAgentConfig(
@@ -1619,6 +1681,24 @@ class App:
         if pet_id == self.pet_id and history is not None and history.winfo_exists():
             self._refresh_pet_chat_history(history)
 
+    def _chat_avatar(self, size, pet_id=None):
+        pet_id = pet_id or self.pet_id
+        cache = self.__dict__.setdefault("_chat_avatars", {})
+        key = pet_id, size
+        if key not in cache:
+            folder = Path(PET_DEFINITIONS[pet_id]["frames"]) / "idle"
+            try:
+                with Image.open(next(iter(sorted(folder.glob("*.png"))))) as source:
+                    sprite = source.convert("RGBA")
+                    left, top, right, bottom = sprite.getchannel("A").point(lambda a: 255 if a > 96 else 0).getbbox()
+                    side = max(right-left, bottom-top) if pet_id == "orange" else round((bottom-top)*.64)
+                    x = (left+right-side)//2
+                    icon = sprite.crop((x, top, x+side, top+side)).resize((size,size), Image.Resampling.LANCZOS)
+                    cache[key] = ImageTk.PhotoImage(icon, master=self.root)
+            except (StopIteration, OSError, TypeError):
+                return None
+        return cache[key]
+
     def _build_pet_chat_history(self, parent, height: int = 9) -> Text:
         outer, shell = self._rounded_panel(parent, color=COLORS['panel'], outer_color=parent.cget('bg'))
         outer.pack(fill=BOTH, expand=True, pady=(0, 10))
@@ -1637,9 +1717,15 @@ class App:
         history.configure(state="normal")
         history.delete("1.0", END)
         records = self.chat_history.messages(self.pet_id)
+        avatar = self._chat_avatar(28)
         for item in records:
-            history.insert(END, f"{item['speaker']}\n{item['text']}\n\n",
-                           "user" if item["speaker"] == "你" else "pet")
+            speaker = item["speaker"]
+            if speaker not in ("你", "系统"):
+                if self.pet_id == "orange" and speaker == "橘滚滚":
+                    speaker = self.pet_name
+                if avatar:
+                    history.image_create(END, image=avatar, padx=4, align="center")
+            history.insert(END, f"{speaker}\n{item['text']}\n\n", "user" if speaker == "你" else "pet")
         if not records:
             history.insert(END, "还没有聊天记录。")
         history.configure(state="disabled")
@@ -1650,7 +1736,7 @@ class App:
         window.title(f"{self.pet_name} · 聊天记录")
         window.geometry("520x560")
         window.configure(bg=COLORS['panel'])
-        Label(window, text="记录保存在本机，按角色分别保留最近500条。", pady=8,
+        Label(window, image=self._chat_avatar(42), compound=LEFT, text=f"  {self.pet_name} · 本机保留最近500条记录", pady=8,
               bg=COLORS['panel'], fg=COLORS['muted']).pack(fill=X)
         self._build_pet_chat_history(window, height=20)
 
@@ -1677,6 +1763,7 @@ class App:
 
         header = Frame(dialog, bg=theme["header"], padx=18, pady=13)
         header.pack(fill=X)
+        Label(header, image=self._chat_avatar(54), bg=theme["header"], bd=0).pack(side=LEFT, padx=(0,10))
         Label(
             header,
             text=self.pet_name,
@@ -1796,7 +1883,7 @@ class App:
 
     def _open_cartethyia_chat(self) -> None:
         enabled = self.cartethyia_agent_enabled.get()
-        if not enabled and getattr(self, "_shouanren", None) is None:
+        if not enabled and _active_persona(self) is None:
             self._pet_feedback("failed", "本地 Agent 还没有启用，请先到设置页完成配置。", 5200)
             return
         already_open = getattr(self, '_pet_chat_dialog_open', False)
@@ -1811,18 +1898,21 @@ class App:
             self._pet_feedback("waiting", "我还在整理刚才的话，稍等我一下。", 3200)
             return False
         if not self.cartethyia_agent_enabled.get():
-            if getattr(self, "_shouanren", None) is not None:
-                self._reply_as_shouanren(message)
+            if _active_persona(self) is not None:
+                self._reply_as_persona(message)
                 return True
             self._pet_feedback("failed", "本地 Agent 还没有启用，请先到设置页完成配置。", 5200)
             return False
         if not self._save_cartethyia_agent_settings(announce=False):
+            if getattr(self, "_sigrika", None):
+                self._reply_as_persona(message)
+                return True
             self._pet_feedback("failed", self.cartethyia_agent_status.get(), 5200)
             return False
         self._pending_chat_pet = (self.pet_id, self.pet_name)
-        if getattr(self, "_shouanren", None) is not None:
-            self._pending_shouanren_message = message
-            self._pending_shouanren_mood = self._shouanren.observe(message)
+        if _active_persona(self) is not None:
+            self._pending_persona_message = message
+            self._pending_persona_mood = _active_persona(self).observe(message)
         self._record_pet_chat("你", message)
         self._agent_chat_busy = True
 
@@ -1849,9 +1939,9 @@ class App:
         self._agent_chat_busy = False
         pet_id, pet_name = getattr(self, "_pending_chat_pet", (self.pet_id, self.pet_name))
         if error is not None:
-            if pet_id == "xiuan" and getattr(self, "_shouanren", None) is not None:
-                self._log(f"守岸人已切到本地应答：{error}")
-                self._reply_as_shouanren(self._pending_shouanren_message, observed=True)
+            if pet_id in {"orange", "xiuan"} and _active_persona(self) is not None:
+                self._log(f"{pet_name}已切到本地应答：{error}")
+                self._reply_as_persona(self._pending_persona_message, observed=True)
                 return
             self._record_pet_chat("系统", error, pet_id)
             self._pet_feedback("failed", error, 7200)
@@ -1861,17 +1951,17 @@ class App:
         display_text = self._agent_reply_with_action(reply)
         self._record_pet_chat(pet_name, display_text, pet_id)
         duration = max(5200, min(11000, 2600 + len(display_text) * 115))
-        mood = getattr(self, "_pending_shouanren_mood", xiuan_persona.Emotion.NORMAL)
-        action = xiuan_persona.ACTIONS[mood] if pet_id == "xiuan" else "waving"
+        mood = getattr(self, "_pending_persona_mood", xiuan_persona.Emotion.NORMAL)
+        action = xiuan_persona.ACTIONS[mood] if pet_id == "xiuan" else orange_persona.ACTIONS.get(mood, "waving") if pet_id == "orange" else "waving"
         self._pet_feedback(action, display_text, duration)
         if reply.tool is not None:
             self._execute_cartethyia_agent_tool(reply.tool)
 
-    def _reply_as_shouanren(self, message: str, *, observed: bool = False) -> None:
+    def _reply_as_persona(self, message: str, *, observed: bool = False) -> None:
         if not observed:
-            self._shouanren.observe(message)
+            _active_persona(self).observe(message)
             self._record_pet_chat("你", message)
-        reply = self._shouanren.reply(message)
+        reply = _active_persona(self).reply(message)
         self._record_pet_chat(self.pet_name, reply.text)
         duration = max(5200, min(11000, 2600 + len(reply.text) * 115))
         self._pet_feedback(reply.action, reply.text, duration)
@@ -1951,7 +2041,7 @@ class App:
             return False
 
     @staticmethod
-    def _save_app_flag(name: str, enabled: bool) -> None:
+    def _save_app_flag(name: str, enabled: bool | dict) -> None:
         try:
             saved = json.loads(APP_SETTINGS_CONFIG.read_text(encoding="utf-8"))
             if not isinstance(saved, dict):
@@ -2782,7 +2872,7 @@ class App:
     @staticmethod
     def _normalize_start_action_order(saved) -> list[str]:
         defaults = ["weekly_rewards", "daily", "combat_4c_custom", "boss_challenge", "forgery", "tower",
-                    "second_solaris", "wuwu_post"]
+                    "second_solaris", "wuwu_post", "launch_game"]
         if not isinstance(saved, list):
             return defaults
         ordered = []
@@ -3136,7 +3226,7 @@ class App:
         if source is None or canvas is None or not canvas.winfo_exists():
             return
         width = canvas.winfo_width()
-        if self.theme_id != "xiuan":
+        if self.theme_id not in ("orange", "xiuan"):
             width = max(width, 1100)
         if width <= 1:
             return
@@ -3172,15 +3262,30 @@ class App:
             opacity = Image.linear_gradient("L").rotate(90).resize(banner.size)
             overlay.putalpha(opacity.point(lambda value: round(24 + (shade[3] - 24) * min(1, value / 177))))
         banner = Image.alpha_composite(banner, overlay).convert("RGB")
+        if self.theme_id == "orange":
+            # Keep the illustration at its native aspect and reserve space for both lines.
+            from PIL import ImageFilter
+            dark = self.appearance_mode == "dark"
+            tint = (32, 21, 38, 218) if dark else definition["banner_overlay"]
+            backdrop = banner.filter(ImageFilter.GaussianBlur(14))
+            banner = Image.alpha_composite(backdrop.convert("RGBA"), Image.new("RGBA", banner.size, tint))
+            art_width = min(510, max(392, width-390))
+            art_height = round(art_width / source_ratio)
+            art = source.resize((art_width,art_height),Image.Resampling.LANCZOS)
+            fade = Image.linear_gradient("L").rotate(-90).resize(art.size)
+            fade = fade.point(lambda v: min(255, v*3))
+            banner.paste(art, (0,(height-art_height)//2),fade)
+            title_color = "#ffbf75" if dark else definition["banner_text"]
+            subtitle_color = "#fff0df" if dark else definition["banner_muted"]
         self.theme_banner_photo = ImageTk.PhotoImage(banner)
         canvas.delete("all")
         canvas.create_image(0, 0, image=self.theme_banner_photo, anchor="nw")
         text_x = width - 38
-        canvas.create_text(text_x, 67, text=definition["banner_title"], anchor="e", fill=title_color, font=(FONT_FAMILY, 22, "bold"))
+        canvas.create_text(text_x, 53 if self.theme_id == "orange" else 67, text=definition["banner_title"], anchor="e", fill=title_color, font=(FONT_FAMILY, 22, "bold"))
         canvas.create_text(
             text_x,
             108,
-            text=definition["banner_subtitle"],
+            text=definition["banner_subtitle"], justify=RIGHT,
             anchor="e",
             fill=subtitle_color,
             font=(FONT_FAMILY, 11),
@@ -3436,7 +3541,7 @@ class App:
 
         self.start_section = StringVar(master=self.root, value="快捷任务")
         self._start_sections = {name: Frame(content, bg=COLORS["panel"])
-                                for name in ("快捷任务", "桌宠", "任务设置")}
+                                for name in ("快捷任务", "主题/桌宠", "任务设置")}
 
         def show_section():
             for section in self._start_sections.values():
@@ -3468,7 +3573,19 @@ class App:
         self._start_action_cards = {}
         self._quick_task_commands = {}
         self._start_action_order = self._load_start_action_order()
-        self._make_start_action_card(action_list, "weekly_rewards", "周常拿满奖励", "完成周常并领取可用奖励",
+        from game_launch import CHANNELS
+        try:
+            cfg = json.loads(APP_SETTINGS_CONFIG.read_text(encoding="utf8")).get("game_launch", {})
+        except (OSError, ValueError, AttributeError):
+            cfg = {}
+        self._launch_config = cfg if isinstance(cfg, dict) else {}
+        self.launch_channel = StringVar(self.root, self._launch_config.get("channel", CHANNELS[0]))
+        self.launch_auto = BooleanVar(self.root, self._launch_config.get("auto", True))
+        self._make_start_action_card(action_list, "launch_game", "启动鸣潮", "自动识别启动器，进入大世界并检查月卡",
+            self._launch_game, "launch_game", controls=(
+                ("渠道", self.launch_channel, CHANNELS, self._save_launch),
+                ("一键日常自动启动游戏", self.launch_auto, None, self._save_launch)))
+        self._make_start_action_card(action_list, "weekly_rewards", "周常拿满奖励", "可从大世界或幻梦游园启动，自动检查周常进度",
                                      lambda: self._start_enabled_real(15), "weekly")
         self._make_start_action_card(
             action_list, "daily", "一键日常（2轮双倍）", "先选择无音区，再运行两轮挑战",
@@ -3512,8 +3629,8 @@ class App:
         Label(left, text='快捷键：运行时快速停止，空闲时重新运行上次任务。',
               fg=COLORS['muted'], bg=COLORS['panel'], wraplength=500).pack(anchor='w', pady=(0, 8))
 
-        left = self._start_sections["桌宠"]
-        Label(left, text="桌宠", font=(FONT_FAMILY, 13, "bold"), bg=COLORS["panel"]).pack(anchor="w", pady=(2, 0))
+        left = self._start_sections["主题/桌宠"]
+        Label(left, text="主题/桌宠", font=(FONT_FAMILY, 13, "bold"), bg=COLORS["panel"]).pack(anchor="w", pady=(2, 0))
         pet_shell, pet_box = self._rounded_panel(left, padding=12)
         pet_shell.pack(fill=X, pady=(8, 4))
         pet_box.configure(padx=14)
@@ -3525,9 +3642,11 @@ class App:
             text=f"提示：右键{self.pet_name}可直接执行一键操作",
             fg=COLORS["muted"],
             bg=COLORS["panel"],
-            wraplength=420,
+            wraplength=250,
             justify=LEFT,
         ).pack(anchor="w", pady=(0, 10))
+
+        self._build_theme_pet_settings(left)
 
         left = self._start_sections["任务设置"]
         Label(left, text="任务设置", font=(FONT_FAMILY, 13, "bold"), bg=COLORS["panel"]).pack(anchor="w", pady=(2, 0))
@@ -3633,6 +3752,9 @@ class App:
         return button
 
     def _show_run_notice(self, notice_key: str) -> None:
+        if notice_key == "launch_game":
+            messagebox.showinfo("启动鸣潮", "自动识别优先官服，其次 WeGame。可在设置中选择路径。请手动完成登录验证。进入游戏后检查月卡，不自动购买。", parent=self.root)
+            return
         if notice_key == 'forgery':
             messagebox.showinfo('凝素领域挑战',
                 '从可传送的大世界启动。选择关卡并填写次数。\n\n'
@@ -5154,10 +5276,98 @@ class App:
         note.pack(anchor="w", fill=X)
         note.bind("<Configure>", lambda event: note.configure(wraplength=max(180, event.width - 8)))
 
+    def _build_theme_pet_settings(self, parent) -> None:
+        theme_box = self._card_body(parent)
+        theme_box.pack(fill=X, pady=(0, 14))
+        Label(theme_box, text="程序主题", font=(FONT_FAMILY, 11, "bold"), bg=COLORS["panel_alt"]).pack(anchor="w")
+        theme_status_label = Label(theme_box, textvariable=self.theme_status, fg=COLORS["muted"], bg=COLORS["panel_alt"], justify=LEFT, anchor="w")
+        theme_status_label.pack(fill=X, anchor="w", pady=(3, 10))
+        theme_status_label.bind("<Configure>", lambda e: theme_status_label.configure(wraplength=max(140, e.width - 8)))
+        theme_actions = Frame(theme_box, bg=COLORS["panel_alt"])
+        theme_actions.pack(fill=X)
+        self._ui_button(theme_actions, text="使用原版简约主题", command=lambda: self._select_theme("simple")).pack(side=LEFT)
+        self._ui_button(theme_actions, text="使用达妮娅主题", command=lambda: self._select_theme("daniya")).pack(side=LEFT, padx=(10, 0))
+        self._ui_button(theme_actions, text="使用爱弥斯主题", command=lambda: self._select_theme("aemeath")).pack(side=LEFT, padx=(10, 0))
+        self._ui_button(theme_actions, text="使用景燃主题", command=lambda: self._select_theme("jingran")).pack(side=LEFT, padx=(10, 0))
+        self._ui_button(theme_actions, text="使用卡提希娅主题", command=lambda: self._select_theme("cartethyia")).pack(side=LEFT, padx=(10, 0))
+        self._ui_button(theme_actions, text="使用守岸人主题", command=lambda: self._select_theme("xiuan")).pack(side=LEFT, padx=(10, 0))
+        self._ui_button(theme_actions, text="使用西格莉卡主题", command=lambda: self._select_theme("orange")).pack(side=LEFT, padx=(10,0))
+        self._wrap_button_row(theme_actions)
+        theme_hint = Label(
+            theme_box,
+            text="选择角色主题时会切换到同名桌宠；之后仍可单独改选桌宠。切换主题后会自动重启程序。",
+            fg=COLORS["muted"],
+            bg=COLORS["panel_alt"],
+            justify=LEFT,
+        )
+        theme_hint.pack(anchor="w", fill=X, pady=(10, 0))
+        theme_hint.bind("<Configure>", lambda event: theme_hint.configure(wraplength=max(160, event.width - 8)))
+
+        pet_select_box = self._card_body(parent)
+        pet_select_box.pack(fill=X, pady=(0, 14))
+        Label(pet_select_box, text="桌宠角色", font=(FONT_FAMILY, 11, "bold"), bg=COLORS["panel_alt"]).pack(anchor="w")
+        pet_status_label = Label(pet_select_box, textvariable=self.pet_status, fg=COLORS["muted"], bg=COLORS["panel_alt"], justify=LEFT, anchor="w")
+        pet_status_label.pack(fill=X, anchor="w", pady=(3, 10))
+        pet_status_label.bind("<Configure>", lambda e: pet_status_label.configure(wraplength=max(140, e.width - 8)))
+        pet_actions = Frame(pet_select_box, bg=COLORS["panel_alt"])
+        pet_actions.pack(fill=X)
+        self._ui_button(pet_actions, text="使用达妮娅", command=lambda: self._select_pet("daniya")).pack(side=LEFT)
+        self._ui_button(pet_actions, text="使用爱弥斯", command=lambda: self._select_pet("aemeath")).pack(side=LEFT, padx=(10, 0))
+        self._ui_button(pet_actions, text="使用景燃", command=lambda: self._select_pet("jingran")).pack(side=LEFT, padx=(10, 0))
+        self._ui_button(pet_actions, text="使用卡提希娅", command=lambda: self._select_pet("cartethyia")).pack(side=LEFT, padx=(10, 0))
+        self._ui_button(pet_actions, text="使用守岸人", command=lambda: self._select_pet("xiuan")).pack(side=LEFT, padx=(10, 0))
+        self._ui_button(pet_actions, text="使用西格莉卡", command=lambda: self._select_pet("orange")).pack(side=LEFT, padx=(10, 0))
+        self._wrap_button_row(pet_actions)
+        pet_hint = Label(
+            pet_select_box,
+            text="选择桌宠不会改变程序主题；西格莉卡会自动漫游，也可右键选择「滚一圈」。",
+            fg=COLORS["muted"],
+            bg=COLORS["panel_alt"],
+            justify=LEFT,
+        )
+        pet_hint.pack(anchor="w", fill=X, pady=(10, 0))
+        pet_hint.bind("<Configure>", lambda event: pet_hint.configure(wraplength=max(160, event.width - 8)))
+        pet_size_row = Frame(pet_select_box, bg=COLORS["panel_alt"])
+        pet_size_row.pack(fill=X, pady=(12, 0))
+        Label(pet_size_row, text="桌宠大小", width=9, anchor="w", bg=COLORS["panel_alt"]).pack(side=LEFT)
+        pet_size_picker = self._rounded_picker(pet_size_row, self.pet_size,
+                                               ("70%", "85%", "100%", "115%", "130%", "150%"), self._apply_pet_size)
+        pet_size_picker.configure(width=120)
+        pet_size_picker.pack(side=LEFT, padx=(0, 10))
+        Label(
+            pet_select_box,
+            text="选择后立即生效，下次启动会保持当前大小", wraplength=225, justify=LEFT,
+            fg=COLORS["muted"],
+            bg=COLORS["panel_alt"],
+        ).pack(anchor="w", pady=(4, 0))
+        pet_behavior_row = Frame(pet_select_box, bg=COLORS["panel_alt"])
+        pet_behavior_row.pack(fill=X, pady=(10, 0))
+        behavior_state = "normal" if self.pet_supports_look_controls else "disabled"
+        Checkbutton(
+            pet_behavior_row,
+            text="盯鼠标",
+            variable=self.pet_look_enabled,
+            command=self._apply_pet_look_setting,
+            state=behavior_state,
+            bg=COLORS["panel_alt"],
+        ).pack(anchor="w")
+        Checkbutton(
+            pet_behavior_row,
+            text="定时跳跃（每45至90秒尝试一次）", wraplength=190, justify=LEFT,
+            variable=self.pet_auto_jump_enabled,
+            command=self._apply_pet_auto_jump_setting,
+            state=behavior_state,
+            bg=COLORS["panel_alt"],
+        ).pack(anchor="w", pady=(4, 0))
+        Label(
+            pet_select_box,
+            text="仅景燃与卡提希娅可用，设置自动保存", wraplength=225, justify=LEFT,
+            fg=COLORS["muted"],
+            bg=COLORS["panel_alt"],
+        ).pack(anchor="w", pady=(4, 0))
+
     def _build_settings_tab(self) -> None:
         Label(self.settings_tab, text="高级设置", font=("Microsoft YaHei UI", 13, "bold")).pack(anchor="w")
-        Label(self.settings_tab, text="普通使用 PC 客户端模式即可。只有使用模拟器时才需要切换到 ADB。", fg="#5f6b7a").pack(anchor="w", pady=(2, 12))
-
         self._build_task_hotkey_settings()
 
         local_box = self._card_body(self.settings_tab)
@@ -5171,6 +5381,7 @@ class App:
         self._ui_button(local_box, text="检测本地设置", width=16,
                         command=self._detect_local_settings).pack(anchor='w')
         self._ui_button(local_box, text='选择旧版本文件夹', command=self._choose_local_settings).pack(anchor='w', pady=6)
+        self._ui_button(local_box, text="管理 Windows 子会话", command=self._desktop_safety).pack(anchor="w", pady=(0,6))
         self.local_settings_status = StringVar(value='点击检测后会显示进度；确认前不会修改设置。')
         scan_status = Label(local_box, textvariable=self.local_settings_status, fg=COLORS['muted'],
                             bg=COLORS['panel_alt'], justify=LEFT, anchor='w')
@@ -5195,89 +5406,6 @@ class App:
         Label(weekly_box, text='下次启动幻梦游园时生效。忽略本周游历值上限与轮数限制，直到手动停止或流程报错。',
               bg=COLORS['panel_alt'], fg=COLORS['muted'], wraplength=600, justify=LEFT).pack(anchor='w', pady=6)
         self._build_rain_settings()
-        theme_box = self._card_body(self.settings_tab)
-        theme_box.pack(fill=X, pady=(0, 14))
-        Label(theme_box, text="程序主题", font=(FONT_FAMILY, 11, "bold"), bg=COLORS["panel_alt"]).pack(anchor="w")
-        Label(theme_box, textvariable=self.theme_status, fg=COLORS["muted"], bg=COLORS["panel_alt"]).pack(anchor="w", pady=(3, 10))
-        theme_actions = Frame(theme_box, bg=COLORS["panel_alt"])
-        theme_actions.pack(fill=X)
-        self._ui_button(theme_actions, text="使用原版简约主题", command=lambda: self._select_theme("simple")).pack(side=LEFT)
-        self._ui_button(theme_actions, text="使用达妮娅主题", command=lambda: self._select_theme("daniya")).pack(side=LEFT, padx=(10, 0))
-        self._ui_button(theme_actions, text="使用爱弥斯主题", command=lambda: self._select_theme("aemeath")).pack(side=LEFT, padx=(10, 0))
-        self._ui_button(theme_actions, text="使用景燃主题", command=lambda: self._select_theme("jingran")).pack(side=LEFT, padx=(10, 0))
-        self._ui_button(theme_actions, text="使用卡提希娅主题", command=lambda: self._select_theme("cartethyia")).pack(side=LEFT, padx=(10, 0))
-        self._ui_button(theme_actions, text="使用守岸人主题", command=lambda: self._select_theme("xiuan")).pack(side=LEFT, padx=(10, 0))
-        self._wrap_button_row(theme_actions)
-        theme_hint = Label(
-            theme_box,
-            text="选择角色主题时会切换到同名桌宠；之后仍可单独改选桌宠。切换主题后会自动重启程序。",
-            fg=COLORS["muted"],
-            bg=COLORS["panel_alt"],
-            justify=LEFT,
-        )
-        theme_hint.pack(anchor="w", fill=X, pady=(10, 0))
-        theme_hint.bind("<Configure>", lambda event: theme_hint.configure(wraplength=max(160, event.width - 8)))
-
-        pet_select_box = self._card_body(self.settings_tab)
-        pet_select_box.pack(fill=X, pady=(0, 14))
-        Label(pet_select_box, text="桌宠角色", font=(FONT_FAMILY, 11, "bold"), bg=COLORS["panel_alt"]).pack(anchor="w")
-        Label(pet_select_box, textvariable=self.pet_status, fg=COLORS["muted"], bg=COLORS["panel_alt"]).pack(anchor="w", pady=(3, 10))
-        pet_actions = Frame(pet_select_box, bg=COLORS["panel_alt"])
-        pet_actions.pack(fill=X)
-        self._ui_button(pet_actions, text="使用达妮娅", command=lambda: self._select_pet("daniya")).pack(side=LEFT)
-        self._ui_button(pet_actions, text="使用爱弥斯", command=lambda: self._select_pet("aemeath")).pack(side=LEFT, padx=(10, 0))
-        self._ui_button(pet_actions, text="使用景燃", command=lambda: self._select_pet("jingran")).pack(side=LEFT, padx=(10, 0))
-        self._ui_button(pet_actions, text="使用卡提希娅", command=lambda: self._select_pet("cartethyia")).pack(side=LEFT, padx=(10, 0))
-        self._ui_button(pet_actions, text="使用守岸人", command=lambda: self._select_pet("xiuan")).pack(side=LEFT, padx=(10, 0))
-        self._wrap_button_row(pet_actions)
-        pet_hint = Label(
-            pet_select_box,
-            text="选择桌宠不会改变程序主题；四款桌宠使用相同功能、右键菜单和排版。",
-            fg=COLORS["muted"],
-            bg=COLORS["panel_alt"],
-            justify=LEFT,
-        )
-        pet_hint.pack(anchor="w", fill=X, pady=(10, 0))
-        pet_hint.bind("<Configure>", lambda event: pet_hint.configure(wraplength=max(160, event.width - 8)))
-        pet_size_row = Frame(pet_select_box, bg=COLORS["panel_alt"])
-        pet_size_row.pack(fill=X, pady=(12, 0))
-        Label(pet_size_row, text="桌宠大小", width=12, anchor="w", bg=COLORS["panel_alt"]).pack(side=LEFT)
-        pet_size_picker = self._rounded_picker(pet_size_row, self.pet_size,
-                                               ("70%", "85%", "100%", "115%", "130%", "150%"), self._apply_pet_size)
-        pet_size_picker.configure(width=150)
-        pet_size_picker.pack(side=LEFT, padx=(0, 10))
-        Label(
-            pet_select_box,
-            text="选择后立即生效，下次启动会保持当前大小",
-            fg=COLORS["muted"],
-            bg=COLORS["panel_alt"],
-        ).pack(anchor="w", pady=(4, 0))
-        pet_behavior_row = Frame(pet_select_box, bg=COLORS["panel_alt"])
-        pet_behavior_row.pack(fill=X, pady=(10, 0))
-        behavior_state = "normal" if self.pet_supports_look_controls else "disabled"
-        Checkbutton(
-            pet_behavior_row,
-            text="盯鼠标",
-            variable=self.pet_look_enabled,
-            command=self._apply_pet_look_setting,
-            state=behavior_state,
-            bg=COLORS["panel_alt"],
-        ).pack(side=LEFT)
-        Checkbutton(
-            pet_behavior_row,
-            text="定时跳跃（每45至90秒尝试一次）",
-            variable=self.pet_auto_jump_enabled,
-            command=self._apply_pet_auto_jump_setting,
-            state=behavior_state,
-            bg=COLORS["panel_alt"],
-        ).pack(side=LEFT, padx=(16, 0))
-        Label(
-            pet_select_box,
-            text="仅景燃与卡提希娅可用，设置自动保存",
-            fg=COLORS["muted"],
-            bg=COLORS["panel_alt"],
-        ).pack(anchor="w", pady=(4, 0))
-
         agent_box = self._card_body(self.settings_tab)
         agent_box.pack(fill=X, pady=(0, 14))
         Label(
@@ -5559,22 +5687,27 @@ class App:
         self._close_app()
 
     @staticmethod
-    def _elevated_launch_command() -> tuple[str, str]:
+    def _elevated_launch_command(resume_launch=False) -> tuple[str, str]:
         if getattr(sys, "frozen", False):
             executable = sys.executable
             arguments = list(sys.argv[1:])
         else:
             executable = sys.executable
             arguments = [str(Path(__file__).resolve()), *sys.argv[1:]]
+        if resume_launch:
+            # A click on the launcher must survive elevation, even if the
+            # current instance was originally started for a different task.
+            arguments = ([] if getattr(sys, "frozen", False) else [str(Path(__file__).resolve())])
+            arguments.extend(["--run", "launch_game"])
         if "--admin-restarted" not in arguments:
             arguments.append("--admin-restarted")
         return executable, subprocess.list2cmdline(arguments)
 
-    def _request_admin_restart(self, log_message: str) -> bool:
+    def _request_admin_restart(self, log_message: str, *, resume_launch=False) -> bool:
         if is_running_as_admin() or self._admin_restart_requested:
             return False
         self._admin_restart_requested = True
-        executable, parameters = self._elevated_launch_command()
+        executable, parameters = self._elevated_launch_command(True) if resume_launch else self._elevated_launch_command()
         self._log(log_message)
         try:
             result = ctypes.windll.shell32.ShellExecuteW(
@@ -5685,7 +5818,7 @@ class App:
     def _start_desktop_pet(self) -> None:
         if self.desktop_pet is not None:
             return
-        persona = getattr(self, "_shouanren", None)
+        persona = _active_persona(self)
         try:
             self.desktop_pet = DesktopPet(
                 self.root,
@@ -5716,6 +5849,7 @@ class App:
                 allow_generated_speech=(
                     lambda: not self._agent_chat_busy and not getattr(self, "_pet_chat_dialog_open", False)
                     and self.desktop_pet is not None and not self.desktop_pet.working
+                    and (self.pet_id != "orange" or persona.can_interrupt())
                 ) if persona else (lambda: not self.cartethyia_agent_enabled.get()),
                 bubble_palette=self.pet_definition["bubble_palette"],
                 look_spritesheet=self.pet_definition.get("look_spritesheet"),
@@ -5735,13 +5869,13 @@ class App:
                 on_visibility_changed=self._save_pet_visibility,
                 on_look_enabled_changed=self._save_pet_look_from_menu,
                 on_auto_jump_enabled_changed=self._save_pet_auto_jump_from_menu,
-                speak_on_interact=self.pet_id in {"jingran", "xiuan"},
+                speak_on_interact=self.pet_id in {"jingran", "xiuan", "orange"},
                 chatter_delay_range=(90000, 160000) if persona else ((12000, 24000) if self.pet_id == "jingran" else None),
             )
             self._log(f"{self.pet_name}已启动：拖动移动，双击互动，右键执行功能或运行诊断。")
             welcome_factory = self.pet_definition.get("welcome_dialogue")
             if persona is not None and self.pet_visible:
-                self.root.after(420, self._show_shouanren_welcome)
+                self.root.after(420, self._show_persona_welcome)
             elif persona is None and callable(welcome_factory) and not self.cartethyia_agent_enabled.get():
                 welcome = welcome_factory()
                 self.root.after(
@@ -5755,10 +5889,10 @@ class App:
         except Exception as exc:
             self._log(f"{self.pet_name}启动失败：{exc}")
 
-    def _show_shouanren_welcome(self) -> None:
+    def _show_persona_welcome(self) -> None:
         if self.desktop_pet is None or not self.desktop_pet.visible or self.desktop_pet.working:
             return
-        welcome = self._shouanren.welcome()
+        welcome = _active_persona(self).welcome()
         self._pet_feedback(welcome.action, welcome.text, 5400)
 
     def _toggle_desktop_pet(self) -> None:
@@ -6109,8 +6243,8 @@ class App:
         self.sillytavern_bridge.stop()
         if self.pet_id == "aemeath":
             record_aemeath_departure()
-        if getattr(self, "_shouanren", None) is not None:
-            self._shouanren.depart()
+        if _active_persona(self) is not None:
+            _active_persona(self).depart()
         if self._hotkey_poll_job is not None:
             try:
                 self.root.after_cancel(self._hotkey_poll_job)
@@ -6424,7 +6558,7 @@ class App:
     def _show_about(self) -> None:
         window = Toplevel(self.root)
         window.title("关于 wwbs")
-        window.geometry("500x300")
+        window.minsize(500, 300)
         window.resizable(False, False)
         window.transient(self.root)
         window.grab_set()
@@ -6458,6 +6592,17 @@ class App:
             text="打开 GitHub",
             command=lambda: self._open_external_link(ABOUT_GITHUB_URL),
         ).pack(fill=X)
+        guide = Frame(container, bg=COLORS["panel_alt"], padx=14, pady=12)
+        guide.pack(fill=X, pady=(16,0))
+        Label(guide, text="使用教程与 bug 反馈", font=(FONT_FAMILY,12,"bold"),
+              bg=COLORS["panel_alt"], fg=COLORS["text"]).pack(anchor="w",pady=(0,6))
+        for label,url in (
+            ("【腾讯文档】说明指南", "https://docs.qq.com/doc/DR0pzUmVkQmpRTGJY"),
+            ("【腾讯文档】常见问题与解答，up有空会经常看的", "https://docs.qq.com/sheet/DR0ROZFRrQXB2cVNp?tab=BB08J2"),
+        ):
+            self._ui_button(guide, text=label, command=lambda link=url:self._open_external_link(link)).pack(fill=X,pady=3)
+        Label(guide,text="手机端使用腾讯文档，红圈可查看目录\n电脑端直接翻目录即可\n有问题即时联系 @ZSAP",
+              justify=LEFT,bg=COLORS["panel_alt"],fg=COLORS["text"],font=(FONT_FAMILY,10)).pack(anchor="w",pady=(7,0))
         self._ui_button(container, text="关闭", command=window.destroy).pack(anchor="e", pady=(20, 0))
 
     def _open_external_link(self, url: str) -> None:
@@ -6517,6 +6662,28 @@ class App:
             subprocess.Popen([str(helper), *palette], cwd=str(helper.parent))
         except OSError as exc:
             messagebox.showerror("桌面分身", f"分身启动失败，请检查安装包是否完整。\n{exc}", parent=self.root)
+
+    def _desktop_safety(self):
+        from child_session_safety import check_state, disable
+        title = "Windows 子会话管理"
+        try:
+            api = ctypes.WinDLL("wtsapi32.dll", use_last_error=True)
+            if not check_state(api):
+                messagebox.showinfo(title, "Windows 子会话已关闭。", parent=self.root)
+                return
+            if not messagebox.askyesno(title,
+                    "Windows 子会话仍处于启用状态。\n\n"
+                    "关闭此系统功能也会影响 BetterGI 等其他分身工具。此操作不会重置 PIN，"
+                    "也无法保证修复已有的 Windows Hello 故障。\n\n是否关闭 Windows 子会话？",
+                    default="no", parent=self.root):
+                return
+            if not is_running_as_admin():
+                messagebox.showinfo(title, "请以管理员身份打开 WWBS 后再操作。本次未更改设置。", parent=self.root)
+                return
+            disable(api)
+            messagebox.showinfo(title, "已确认 Windows 子会话处于关闭状态。", parent=self.root)
+        except (OSError, RuntimeError) as exc:
+            messagebox.showwarning(title, str(exc), parent=self.root)
 
     def _offer_startup_update(self, tag, release, asset):
         if not self._release_is_newer(tag, release) or getattr(self, "_update_installing", False):
@@ -6669,6 +6836,78 @@ class App:
             return
         if discovery_needed(USER_SETTINGS_DIR, APP_VERSION):
             self._detect_local_settings(automatic=True)
+
+        if getattr(self, "_first_style", False):
+            self.root.after(350, self._offer_first_style)
+
+    def _offer_first_style(self):
+        if (not self._first_style or self._settings_import_receipt or
+                getattr(self, "_settings_import_committed", False) or
+                (USER_SETTINGS_DIR/"local-settings-import.json").exists() or PET_CONFIG.exists()):
+            return
+        pending = getattr(self, "_settings_import_window", None)
+        if (getattr(self, "_settings_scan_running", False) or self.root.grab_current()
+                or (pending and pending.winfo_exists()) or (self.worker and self.worker.is_alive())):
+            self.root.after(500, self._offer_first_style)
+            return
+        self._first_style = False
+        window = TkToplevel(self.root)
+        window.withdraw()
+        window.title("欢迎使用 WWBS")
+        window.transient(self.root)
+        window.configure(bg=COLORS["panel"])
+        panel = Frame(window, bg=COLORS["panel"], padx=22, pady=18)
+        panel.pack(fill=BOTH, expand=True)
+        def caption(text, big=False):
+            Label(panel, text=text, bg=COLORS["panel"], fg=COLORS["text"] if big else COLORS["muted"],
+                  font=(FONT_FAMILY, 12 if big else 10, "bold" if big else "normal")).pack(anchor="w", pady=(6,5))
+        theme = StringVar(window, self.theme_id)
+        pet = StringVar(window, self.pet_id)
+        size = StringVar(window, self.pet_size.get())
+        def choices(variable, items, columns, portraits=False):
+            row = Frame(panel, bg=COLORS["panel"])
+            row.pack(fill=X, pady=(0,6))
+            for index,(key,title) in enumerate(items):
+                col = index % columns
+                row.columnconfigure(col,weight=1,uniform="option")
+                Radiobutton(row,text=title,variable=variable,value=key,indicatoron=False,
+                    image=self._chat_avatar(56,key) if portraits else "",compound=TOP,
+                    bg=COLORS["panel_alt"],fg=COLORS["text"],selectcolor=COLORS["primary"],
+                    activebackground=COLORS["line"],activeforeground=COLORS["text"],
+                    relief="flat",offrelief="flat",padx=9,pady=7,bd=1,cursor="hand2"
+                ).grid(row=index//columns,column=col,sticky="nsew",padx=3,pady=3)
+        caption("选一个喜欢的主题",True)
+        choices(theme,[("simple","原版简约")]+[(k,v["name"]) for k,v in THEME_DEFINITIONS.items()
+                                               if self._theme_pack_valid(k)],3)
+        caption("选一位桌宠陪你",True)
+        choices(pet,[(k,v["name"]) for k,v in PET_DEFINITIONS.items()],6,True)
+        caption("桌宠大小")
+        choices(size,[(v,v) for v in ("70%","85%","100%","115%","130%","150%")],6)
+        caption("主题和桌宠可以自由搭配，之后随时可以在设置里修改。")
+        buttons = Frame(panel,bg=COLORS["panel"])
+        buttons.pack(fill=X,pady=(12,0))
+        def finish(apply=False):
+            restart = apply and (theme.get()!=self.theme_id or pet.get()!=self.pet_id)
+            try:
+                if apply:
+                    THEME_CONFIG.write_text(json.dumps(dict(theme=theme.get(),explicit=True,source="theme-picker",
+                                                             appearance_mode=self.appearance_mode)),encoding="utf8")
+                    PET_CONFIG.write_text(json.dumps({"pet":pet.get()}),encoding="utf8")
+                    self._set_pet_size_percent(int(size.get()[:-1]))
+                (USER_SETTINGS_DIR/"style-guide.done").touch()
+            except OSError as exc:
+                messagebox.showerror("保存设置失败",str(exc),parent=window)
+                return
+            window.destroy()
+            if restart:
+                self._restart_app()
+        self._ui_button(buttons,text="应用选择（更换角色或主题会重启）",command=lambda:finish(True),style="Primary.TButton").pack(side=RIGHT)
+        self._ui_button(buttons,text="先用默认设置",command=finish).pack(side=RIGHT,padx=8)
+        window.protocol("WM_DELETE_WINDOW",finish)
+        window.update_idletasks()
+        window.geometry(f"+{max(0,(window.winfo_screenwidth()-window.winfo_reqwidth())//2)}+{max(0,(window.winfo_screenheight()-window.winfo_reqheight())//2)}")
+        window.deiconify()
+        window.grab_set()
 
     def _choose_local_settings(self):
         folder = filedialog.askdirectory(title='选择用过的旧版本文件夹（包含 wwbs.exe）', parent=self.root)
@@ -7647,6 +7886,21 @@ class App:
         else:
             self._story_skip_job = self.stop_event
 
+    def _save_launch(self, _event=None):
+        self._launch_config.update(channel=self.launch_channel.get(), auto=self.launch_auto.get())
+        self._save_app_flag("game_launch", self._launch_config)
+
+    def _launch_game(self):
+        if self.target_mode.get() != "client":
+            messagebox.showinfo("启动鸣潮", "请切换至 PC 客户端模式。", parent=self.root)
+            return
+        self.dry_run.set(False)
+        if not is_running_as_admin():
+            if not self._request_admin_restart("请求管理员权限，重启后继续启动鸣潮。", resume_launch=True):
+                self._log("未取得管理员权限，启动已取消。")
+            return
+        self._start_worker([WeeklyTask(name="启动鸣潮", steps=[Step(action="launch_game")])])
+
     def _start_daily_routine(self, require_confirmation: bool = False) -> None:
         selected = self.daily_zone.get()
         if selected not in DAILY_ZONE_TEMPLATES:
@@ -7849,6 +8103,13 @@ class App:
             self._active_controller = controller
             if callable(getattr(type(controller), 'set_cancel_event', None)):
                 controller.set_cancel_event(self.stop_event)
+            action = tasks[0].steps[0].action if tasks and tasks[0].steps else ""
+            if (action in ("launch_game", "daily_routine", "weekly_entry_check") and not self.dry_run.get()
+                    and self.target_mode.get() == "client" and isinstance(controller, ClientWindowController)):
+                from game_launch import prepare
+                prepare(controller, dict(getattr(self, "_launch_config", {})), job_event, self._log, action == "launch_game")
+                if job_event.is_set() or action == "launch_game":
+                    return
             if hasattr(controller, "connect"):
                 self._log(controller.connect())
                 self._warn_nonstandard_resolution(controller)
@@ -7905,6 +8166,11 @@ class App:
                 rotation_feedback=report_rotation,
             )
             self._active_runner = runner
+            if action == 'weekly_entry_check':
+                from tasks.daily_verified import VerifiedDailyNavigation
+                if not VerifiedDailyNavigation(runner).try_weekly_entry(None, check_only=True):
+                    self._log('未确认大世界或索拉指南，入口检查停止，未开始游园。')
+                return
             runner.weekly_resume_template = getattr(self, '_last_weekly_template', None)
             for task in tasks:
                 if self.stop_event.is_set():

@@ -23,6 +23,16 @@ class TacetRecheckTests(unittest.TestCase):
                     self.assertTrue(tacet_card_list_present(path))
         self.assertIsNone(selected_tacet_label(FIXTURES/'daily-guide-activity-wrong-category.png'))
 
+    def test_scrolled_cards_with_narrow_buttons_and_small_gaps(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/'list.png'
+            for second in (7, 19, 92):
+                with Image.open(FIXTURES/f'daily-tacet-video-list-{second}.png') as source:
+                    for width in (1280, 1600, 1920, 2560):
+                        with self.subTest(second=second, width=width):
+                            source.resize((width, width*9//16), Image.Resampling.BILINEAR).save(path)
+                            self.assertTrue(tacet_card_list_present(path))
+
     def test_already_selected_is_confirmed_twice_without_another_click(self):
         runner = TaskRunner(Mock(), Mock(), dry_run=False)
         path = FIXTURES/'daily-tacet-selected-reported.png'

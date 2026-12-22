@@ -44,14 +44,15 @@ def tacet_card_list_present(screenshot):
     active = np.flatnonzero(pale.mean(axis=1) > .48)
     if not len(active):
         return False
-    groups = np.split(active, np.flatnonzero(np.diff(active) > max(3, round(height*.008)))+1)
+    groups = np.split(active, np.flatnonzero(np.diff(active) > max(3, round(height*.004)))+1)
     cards = 0
     for group in groups:
         if not height*.055 <= len(group) <= height*.16:
             continue
         row_y = round(height*.22)+int((group[0]+group[-1])//2)
+        # Sample inside both button layouts, excluding the adjacent lock icon.
         button = pixels[row_y-round(height*.015):row_y+round(height*.015),
-                        round(width*.84):round(width*.94)]
+                        round(width*.87):round(width*.945)]
         if button.size and float((button.max(axis=2) < 100).mean()) > .5:
             cards += 1
     return cards >= 2

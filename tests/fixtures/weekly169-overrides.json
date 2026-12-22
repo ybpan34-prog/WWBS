@@ -1,0 +1,10 @@
+{
+  "commit": "e2cbaee95efdcf8d5bd92fb5d788dc658bfdfa6d",
+  "methods": {
+    "_run_step": "f3133d74a0efe1f61aca359aa702f74ec3a3e86cae6bc17be669a113dd331e2b",
+    "_find_image": "a1140d22c5c5ea9ca56b16ce720dad308ba7075da4f47a2801e0b9e7e06c3e4a",
+    "_wait_for_daily_template": "d2078729e4bd342dcac70c0d8bd20e857008f0e84e7a9506088420e4fda81011",
+    "_find_weekly_saved_button": "9e445950ce0da7f24c661e29910aee7fc3ca03826f587da98177d7a442eed11a",
+    "_start_weekly_with_save": "a7604fdc784d2c1d96204686737966cd6fe799983e4d4b55d25e5aaa1b21b35c"
+  }
+}

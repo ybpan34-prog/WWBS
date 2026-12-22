@@ -6,7 +6,7 @@ import subprocess
 desktop = Path("build/WWBSDesktop.exe")
 desktop.parent.mkdir(exist_ok=True)
 compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-subprocess.run([str(compiler), "/nologo", "/target:winexe", "/win32icon:wwbs.ico", "/resource:wwbs.ico,wwbs.ico", "/out:" + str(desktop), "Desktop.cs"], check=True)
+subprocess.run([str(compiler), "/nologo", "/target:winexe", "/win32icon:wwbs.ico", "/resource:wwbs.ico,wwbs.ico", "/out:" + str(desktop), "Desktop.cs", "DesktopSession.cs"], check=True)
 subprocess.run([str(desktop.resolve()), "--check"], check=True)
 
 template_data = [
@@ -27,6 +27,7 @@ a = Analysis(
         ('release-notes-v1.6.7.md', '.'),
         ('release-notes-v1.6.7-build2.md', '.'),
         ('release-notes-v1.6.9.md', '.'),
+        ('release-notes-v1.7.0.md', '.'),
         ('release-notes-v1.6.8.md', '.'),
         ('wwbs.ico', '.'),
         ('assets/run-notice', 'assets/run-notice'),
@@ -40,11 +41,13 @@ a = Analysis(
         ('pet-assets/cartethyia-chibi/frames', 'pet-assets/cartethyia-chibi/frames'),
         ('pet-assets/cartethyia-chibi/pet.json', 'pet-assets/cartethyia-chibi'),
         ('pet-assets/cartethyia-chibi/spritesheet.webp', 'pet-assets/cartethyia-chibi'),
+        ('pet-assets/orange-chibi/frames', 'pet-assets/orange-chibi/frames'),
         ('pet-assets/xiuan-chibi/frames', 'pet-assets/xiuan-chibi/frames'),
         ('optional-themes/daniya-theme.wwbstheme', 'optional-themes'),
         ('optional-themes/aemeath-theme.wwbstheme', 'optional-themes'),
         ('optional-themes/jingran-theme.wwbstheme', 'optional-themes'),
         ('optional-themes/cartethyia-theme.wwbstheme', 'optional-themes'),
+        ('optional-themes/sigrika-theme.wwbstheme', 'optional-themes'),
         ('optional-themes/xiuan-theme.wwbstheme', 'optional-themes'),
         ('sillytavern-cards', 'sillytavern-cards'),
         ('sillytavern-extension', 'sillytavern-extension'),

@@ -16,14 +16,12 @@ class BattleEndTests(unittest.TestCase):
         runner = app.TaskRunner(Mock(), lambda _: None, dry_run=False)
         runner._sleep_interruptible = Mock()
         runner._run_rotation_action = Mock(return_value=True)
-        runner._inspect_4c_battle_state = Mock(side_effect=[
-            True, False, False,
-        ])
+        runner._inspect_4c_battle_state = Mock(side_effect=[True] + [False] * 6)
         monitor = Mock(error=None)
         monitor.poll.side_effect = [(True,), (False,)]
         with patch("tasks.combat_4c.BattleMonitor", return_value=monitor):
             runner._run_4c_battle(Mock(timeout=80), "E", "R", 1)
-        self.assertEqual(runner._inspect_4c_battle_state.call_count, 3)
+        self.assertEqual(runner._inspect_4c_battle_state.call_count, 7)
 
     def test_configured_timeout_does_not_retry_or_enter_reward_flow(self):
         runner = app.TaskRunner(Mock(), Mock(), dry_run=False, max_cycles=2)

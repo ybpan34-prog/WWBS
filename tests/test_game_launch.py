@@ -1,0 +1,166 @@
+import unittest
+from unittest.mock import Mock,patch
+from pathlib import Path
+import shutil
+import game_launch as g
+
+
+def rows(*items):
+    return [(s,(i+10,50)) for i,s in enumerate(items)]
+
+
+class LaunchTests(unittest.TestCase):
+    def test_sidebar_without_ocr(self):
+        screen = g.Image.new('L',(1600,900),10)
+        with g.Image.open(Path(g.__file__).parent/'templates/wegame_wuwa.png') as row:
+            screen.paste(row,(20,282))
+        self.assertEqual(g.sidebar_game(screen),(77,298))
+        screen.paste(10,(60,282,94,314))
+        self.assertIsNone(g.sidebar_game(screen))
+
+    def test_store_promotion(self):
+        with g.tempfile.TemporaryDirectory() as folder:
+            frame = Path(folder)/'store.png'
+            screen = g.Image.new('L',(1600,900),10)
+            with g.Image.open(Path(g.__file__).parent/'templates/wegame_wuwa.png') as row:
+                screen.paste(row,(20,282))
+            screen.save(frame)
+            with patch.object(g,'lines',return_value=rows('商店','开始游戏')):
+                self.assertEqual(g.inspect_frame(frame,Mock(),Mock(),'WeGame',False,True),('选择鸣潮',(77,298)))
+            with patch.object(g,'lines',return_value=rows('安全验证')):
+                self.assertEqual(g.inspect_frame(frame,Mock(),Mock(),'WeGame',False,False),('验证',None))
+
+    def test_version_popup(self):
+        screen = g.Image.new('RGB',(1600,900),'black')
+        screen.paste('#ffaa33',(1260,824,1500,870))
+        def add(name, pos):
+            with g.Image.open(Path(g.__file__).parent/'templates'/('wegame_'+name+'.png')) as ref:
+                screen.paste(ref,pos)
+        add('start',(1342,831))
+        def check():
+            return g.wegame_detail(screen,(77,298))
+        self.assertIsNone(check())
+        screen.paste('#ffda84',(2,286,5,310))
+        self.assertEqual(check(),('启动游戏',(1382,848)))
+        add('event',(462,204))
+        self.assertIsNone(check()[1])
+        add('close',(1325,181))
+        self.assertEqual(check(),('关闭版本活动',(1347,197)))
+
+    def test_login_before_daily(self):
+        with g.tempfile.TemporaryDirectory() as folder:
+            frame = Path(folder)/'screen.png'
+            screen = g.Image.new('L',(1920,1080),230)
+            def add(name, pos):
+                with g.Image.open(Path(g.__file__).parent/'templates'/('login_'+name+'.png')) as ref:
+                    screen.paste(ref,pos)
+                screen.save(frame)
+            add('logo',(40,30))
+            self.assertTrue(g.Daily154Navigation._overworld_hud_ready(frame))
+            with patch.object(g,'lines',return_value=[]):
+                self.assertEqual(g.inspect_frame(frame,Mock(),Mock(),None,False,False),('等待登录界面加载',None))
+                add('connect',(898,992))
+                self.assertEqual(g.inspect_frame(frame,Mock(),Mock(),None,False,False),('点击连接',(960,1010)))
+            with patch.object(g,'lines',return_value=rows('安全验证')):
+                self.assertEqual(g.inspect_frame(frame,Mock(),Mock(),None,False,False),('验证',None))
+
+    def test_existing_launcher(self):
+        with patch.object(g,'window',side_effect=lambda name: 42 if name=='WeGame' else None), patch.object(g,'discover') as discover:
+            self.assertEqual(g.choose({}),('WeGame',None))
+            discover.assert_not_called()
+
+    def test_stale_launcher_path(self):
+        with g.tempfile.TemporaryDirectory() as folder, patch.object(g,'window',return_value=None):
+            exe = Path(folder)/'launcher.exe'
+            exe.touch()
+            with patch.object(g,'discover',return_value={'官服':str(exe)}):
+                self.assertEqual(g.choose({'官服':'old'}),('官服',exe))
+
+    def test_month(self):
+        self.assertEqual(g.decide(rows("月相观测卡","点击领取")),("领取月卡",(11,50)))
+        self.assertEqual(g.decide(rows("获得","点击空白处继续"),reward=True)[1],(11,50))
+        self.assertIsNone(g.decide(rows("获得","点击空白处继续"))[1])
+
+    def test_daily_card_full_caption_and_live_ocr(self):
+        for word in ('月', '角'):
+            caption = f'点击领取今日{word}相观测卡奖励'
+            self.assertEqual(g.decide(rows('剩余13天', caption)), ('领取月卡', (11, 50)))
+            for blocker in ('购买', '续费', '支付', '安全验证'):
+                self.assertIsNone(g.decide(rows('剩余13天', caption, blocker))[1])
+        self.assertIsNone(g.decide(rows('点击领取今日角相观测卡奖励'))[1])
+
+    def test_no_payment(self):
+        for s in ["购买","续费","充值","支付","到期"]:
+            self.assertIsNone(g.decide(rows("月相观测卡",s,"领取"))[1])
+        self.assertEqual(g.decide(rows("月相观测卡","立即续费","取消"))[1],(12,50))
+
+    def test_verify(self):
+        self.assertIsNone(g.decide(rows("验证码","进入游戏"))[1])
+        self.assertIsNone(g.decide(rows("领取"))[1])
+        self.assertIsNone(g.decide(rows("进入游戏","进入游戏"))[1])
+
+    def test_launcher(self):
+        self.assertEqual(g.decide(rows("启动游戏"),"官服")[1],(10,50))
+        self.assertIsNone(g.decide(rows("更新中","启动游戏"),"官服")[1])
+        self.assertIsNone(g.decide(rows("开始游戏"),"WeGame")[1])
+        self.assertEqual(g.decide(rows("鸣潮","开始游戏"),"WeGame")[1],(10,50))
+        self.assertEqual(g.decide(rows("鸣潮","开始游戏"),"WeGame",selected=True)[1],(11,50))
+
+    def test_pre_cancel(self):
+        with patch.object(g,'window') as window:
+            g.prepare(None,{},Mock(is_set=lambda:True),print,True)
+            window.assert_not_called()
+
+    def test_auto_off(self):
+        with patch.object(g,'window',return_value=None),self.assertRaises(g.TaskNeedsReview):
+            g.prepare(None,{'auto':False},Mock(is_set=lambda:False),print,False)
+
+    def test_late_month(self):
+        client=Mock(hwnd=42)
+        client.screencap.side_effect=lambda p,**kw:shutil.copyfile('assets/run-notice/daily-start.jpg',p)
+        client.tap.return_value={}
+        def line(t):
+            return {'words':[dict(text=t,x=140,y=70,width=40,height=16)]}
+        month=[line("月相观测卡"),line("领取")]
+        with patch.object(g,'window',return_value=42),patch.object(g,'user32') as api,patch.object(g,'WindowsOcr') as reader:
+            api.IsIconic.return_value=False
+            reader.return_value.recognize.side_effect=[[],month,month,[],[],[],[]]
+            g.prepare(client,{},Mock(is_set=lambda:False),Mock(),False)
+            client.tap.assert_called_once()
+            reader.return_value.close.assert_called_once()
+
+    def test_profile_dialog_only_accepts_wegame_nickname_and_avatar(self):
+        import tempfile
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as d:
+            frame = Path(d)/'frame.png'
+            im = Image.new('RGB', (450, 324), 'white')
+            im.paste((0, 192, 108), (30, 247, 220, 284))
+            im.save(frame)
+            reader = Mock()
+            def line(text):
+                return {'words':[dict(text=text, x=1, y=1, width=1, height=1)]}
+            for permission, expected in [('你的昵称、头像', (125, 265)), ('你的手机号', None)]:
+                reader.recognize.side_effect = [[line('WeGame客户端申请使用'), line(permission)], [line('允许')]]
+                self.assertEqual(g.profile_permission(frame, reader, Mock()), expected)
+
+    def test_login_verification_never_clicks(self):
+        for text in ("扫码登录", "安全验证", "验证码"):
+            self.assertEqual(g.decide(rows(text, "微信快捷登录"), "WeGame"), ("验证", None))
+
+    def test_login_click_once_then_wait(self):
+        import threading
+        stop = threading.Event()
+        client = Mock(hwnd=42)
+        client.screencap.side_effect=lambda p,**kw:shutil.copyfile('assets/run-notice/daily-start.jpg',p)
+        client.tap.return_value={}
+        calls=[]
+        def inspect(*args):
+            calls.append(True)
+            if len(calls)==4:
+                stop.set()
+            return "微信快捷登录", (601,541)
+        with patch.object(g,'window',side_effect=lambda ch=None:42 if ch else None),patch.object(g,'user32') as api,patch.object(g,'WindowsOcr'),patch.object(g,'inspect_frame',side_effect=inspect),patch.object(g,'choose',return_value=('WeGame',Path('wegame.exe'))),patch.object(g,'ClientWindowController',return_value=client),patch.object(stop,'wait'):
+            api.IsIconic.return_value=False
+            g.prepare(Mock(),{},stop,Mock(),True)
+        client.tap.assert_called_once()

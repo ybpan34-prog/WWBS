@@ -72,7 +72,7 @@ def round_entry(path):
 
 
 def skip_match(path):
-    return _button(path, 'menu4.png', (0., 0., 1., 1.), threshold=.88)
+    return _button(path, 'menu4.png', (0., 0., 1., 1.), threshold=.86)
 
 
 def thumbnail(path):

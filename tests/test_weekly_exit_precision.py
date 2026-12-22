@@ -35,9 +35,15 @@ class WeeklyExitTests(unittest.TestCase):
             self.assertLess(match.score, .95)
             self.assertEqual(match.center, (1807, 60))
 
+            screen.paste(source.crop(box).filter(ImageFilter.GaussianBlur(2.6)), box)
+            screen.save(path)
+            match = weekly_exit_match(path)
+            self.assertTrue(.89 <= match.score < .90)
+            self.assertEqual(match.center, (1807, 60))
+
             screen.paste(source.crop(box).filter(ImageFilter.GaussianBlur(3)), box)
             screen.save(path)
-            with self.assertRaisesRegex(RuntimeError, '阈值 0.900'):
+            with self.assertRaisesRegex(RuntimeError, '阈值 0.890'):
                 weekly_exit_match(path)
 
     def test_identical_exit_shape_in_currency_bar_is_not_a_candidate(self):

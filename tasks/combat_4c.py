@@ -56,12 +56,13 @@ class Combat4CTask:
                     self.log("    收到停止信号，4C刷取已停止。")
                     return
                 self.log(f"    === 第 {cycle_index}/{cycle_count} 轮 ===")
+                self._4c_collected = False
                 self._run_4c_battle(step, skill_key, ultimate_key, cycle_index)
                 if self.stop_event.is_set():
                     return
                 if self.skip_4c_absorb:
                     self.log(f"    第{cycle_index}轮：已跳过声骸吸收。")
-                else:
+                elif not self._4c_collected:
                     self._collect_4c_reward(cycle_index)
                 if self.stop_event.is_set():
                     return
@@ -92,6 +93,7 @@ class Combat4CTask:
         self._rotation_continuous_started = False
         last_header_check = 0.0
         boss_header_seen = False
+        unknown_since = None
         screenshot = APP_DIR / "_runtime_screenshot.png"
         self.log(f"    第{cycle_index}轮：鼠标中键锁定敌人。")
         self.controller.middle_click()
@@ -105,7 +107,10 @@ class Combat4CTask:
         self._4c_battle_deadline = deadline
         monitor = None
         try:
-            inspect = lambda: self._inspect_4c_battle_state(screenshot, cycle_index, 0, log_result=False)
+            def inspect():
+                return self._inspect_4c_battle_state(screenshot, cycle_index, 0, log_result=False,
+                                                     allow_lock=boss_header_seen)
+
             initial = inspect()
             rotation = RotationClock(modules, time.monotonic(), self.MAIN_ATTACK_CLICK_INTERVAL,
                                      self.rotation_times.get("combat_4c"), background_idle=True,
@@ -125,12 +130,18 @@ class Combat4CTask:
                 if checked is not None:
                     header_present = checked[0]
                     last_header_check = time.monotonic()
+                    if header_present is not None or now < self._combat_animation_until:
+                        unknown_since = None
                     if header_present:
                         boss_header_seen = True
                         self._combat_input_cancel.clear()
                     elif header_present is None or time.monotonic() < self._combat_animation_until:
-                        # Ultimate cutscenes hide the HUD. Keep the current axis
-                        # and idle attacks running; this frame is not a defeat.
+                        # Allow cutscenes, but never attack blindly until the round timeout.
+                        if now >= self._combat_animation_until:
+                            if unknown_since is None:
+                                unknown_since = now
+                            elif now - unknown_since >= 8.:
+                                raise TaskSafetyStop("连续 8 秒无法确认战斗界面，已停止4C，未判定击杀。")
                         self._combat_input_cancel.clear()
                     elif boss_header_seen:
                         self._combat_input_cancel.set()
@@ -140,34 +151,18 @@ class Combat4CTask:
                         attack_enabled.clear()
                         with attack_lock:
                             pass
-                        missing_header_checks = 1
                         self.controller.release_keys()
-                        self.log("    战斗监测发现首领血条疑似消失，暂停攻击并快速复核。")
-                        while missing_header_checks < self.EMPTY_HEALTH_CONFIRMATIONS:
-                            self._sleep_interruptible(min(self.EMPTY_HEALTH_CONFIRMATION_INTERVAL,
-                                                          max(0, deadline - time.monotonic())))
-                            if self.stop_event.is_set():
+                        paused = time.monotonic()
+                        if self._confirm_4c_end(screenshot, cycle_index, deadline, step.text == "overworld"):
+                            if self._4c_collected:
                                 return
-                            if time.monotonic() >= deadline:
-                                break
-                            header_present = self._inspect_4c_battle_state(
-                                screenshot,
-                                cycle_index,
-                                missing_header_checks,
-                            )
-                            if header_present is None or time.monotonic() < self._combat_animation_until:
-                                missing_header_checks = 0
-                                break
-                            if header_present:
-                                missing_header_checks = 0
-                                break
-                            missing_header_checks += 1
-                        if missing_header_checks >= self.EMPTY_HEALTH_CONFIRMATIONS:
-                            self.controller.release_keys()
-                            self.log(
-                                f"    第{cycle_index}轮：已确认首领血条已连续消失。"
-                            )
+                            self.log(f"    第{cycle_index}轮：血条持续消失，重新锁定未发现目标，结束战斗。")
                             return
+                        if self.stop_event.is_set():
+                            return
+                        if time.monotonic() >= deadline:
+                            break
+                        rotation.delay_visit(time.monotonic() - paused)
                         self._combat_input_cancel.clear()
                         monitor.resume()
                         last_header_check = time.monotonic()
@@ -183,7 +178,9 @@ class Combat4CTask:
                 action = rotation.next_action(time.monotonic())
                 if not self._run_rotation_action(action, rotation, skill_key, ultimate_key,
                                                  attack_enabled, attack_lock, mode="combat_4c"):
-                    return
+                    if self.stop_event.is_set():
+                        return
+                    raise TaskSafetyStop("4C排轴意外中止，未确认击杀，已停止刷取。")
                 self._sleep_interruptible(0.025)
             self._combat_input_cancel.set()
             raise TaskSafetyStop(f"第{cycle_index}轮4C达到 {timeout:g} 秒，未确认击败首领，已停止整项刷取。")
@@ -206,13 +203,49 @@ class Combat4CTask:
             if idle_worker.error is not None:
                 raise RuntimeError(f"空闲普攻失败：{idle_worker.error}") from idle_worker.error
 
+    def _confirm_4c_end(self, screenshot, cycle_index, deadline, overworld):
+        """Called with the monitor and attack worker paused. Only clean HUD frames count."""
+        self._4c_collected = False
+        def collect_visible():
+            if self.skip_4c_absorb or self.stop_event.is_set() or not screenshot.is_file():
+                return False
+            with Image.open(screenshot) as image:
+                scale = image.width / 1920
+            prompt, name = self._find_4c_absorb_prompt(screenshot, scale, fast=True)
+            if prompt is None or time.monotonic() >= deadline or self.stop_event.is_set():
+                return False
+            self._4c_collected = self._absorb_4c_echo(screenshot, cycle_index, name)
+            return self._4c_collected
+
+        if time.monotonic() < deadline and collect_visible():
+            return True
+        self.log("    首领血条消失，已暂停攻击，等待复核。")
+        # First recheck without clicking. One lock attempt, then multiple fresh frames.
+        checks = (self.OVERWORLD_EMPTY_HEALTH_CONFIRMATIONS if overworld else self.EMPTY_HEALTH_CONFIRMATIONS) - 1
+        for index in range(1, checks + 1):
+            if self.stop_event.is_set() or time.monotonic() >= deadline:
+                return False
+            if index == 2:
+                self.controller.middle_click()
+            self._sleep_interruptible(min(self.EMPTY_HEALTH_CONFIRMATION_INTERVAL,
+                                          max(0., deadline - time.monotonic())))
+            if self.stop_event.is_set() or time.monotonic() >= deadline:
+                return False
+            state = self._inspect_4c_battle_state(screenshot, cycle_index, index)
+            if state is False and time.monotonic() >= self._combat_animation_until and collect_visible():
+                return True
+            if state is not False or time.monotonic() < self._combat_animation_until:
+                self.log("    战斗信号恢复，继续原排轴。" if state else "    画面不完整，取消本次击杀判定。")
+                return False
+        return not self.stop_event.is_set() and time.monotonic() < deadline
+
     def _inspect_4c_battle_state(
-        self, screenshot: Path, cycle_index: int, missing_checks: int, *, log_result: bool = True,
+        self, screenshot: Path, cycle_index: int, missing_checks: int, *, log_result: bool = True, allow_lock: bool = True,
     ) -> bool | None:
         inspected_at = time.monotonic()
         if self._inspect_4c_boss_header(screenshot, cycle_index, missing_checks, log_result=log_result):
             return True
-        if self._4c_fight_objective_present(screenshot):
+        if self._4c_fight_objective_present(screenshot) or (allow_lock and self._4c_target_locked(screenshot)):
             return True
         native_check = callable(getattr(type(self.controller), 'active_character_slot', None))
         if (inspected_at < self._combat_animation_until
@@ -258,19 +291,10 @@ class Combat4CTask:
     ) -> bool:
         """Capture a fresh frame and look for the boss bar track."""
         self._capture_for_matching(screenshot)
-        health_ratio = self._boss_health_ratio(screenshot)
-        name_ratio = self._boss_name_ratio(screenshot)
-        bar_track_score = self._boss_bar_track_score(screenshot)
-        # A bright sky or a pale line can look like a name or track in
-        # isolation. Only the shape of the boss bar can keep combat active.
-        header_present = bar_track_score >= 0.18 or self._4c_leviathan_present(screenshot)
-        confirmation = 0 if header_present else missing_checks + 1
+        track = self._boss_bar_track_score(screenshot)
+        header_present = bool(track) or self._4c_leviathan_present(screenshot)
         if log_result:
-            self.log(
-                f"    第{cycle_index}轮快速复核：血量色彩 {health_ratio:.3f}，名字 {name_ratio:.3f}，"
-                f"血条轨道 {bar_track_score:.3f}"
-                f"（完整消失确认 {confirmation}/{self.EMPTY_HEALTH_CONFIRMATIONS}）。"
-            )
+            self.log(f"    第{cycle_index}轮复核 {missing_checks}：首领栏{'可见' if header_present else '不可见'}。")
         return header_present
 
     def _run_4c_continuous_attack(
@@ -925,18 +949,62 @@ class Combat4CTask:
             game_height = height - titlebar_height
             top_strip = source.crop((0, titlebar_height, width,
                                      titlebar_height + round(game_height * .10)))
-            if boss_bar_present(top_strip, (width, game_height), require_secondary=False):
+            if boss_bar_present(top_strip, (width, game_height), require_secondary=True):
                 return 1.0
-            # A partially drained boss bar can have a dark track that blends into
-            # the background. Its remaining warm fill still starts at the same
-            # left edge and forms a thin, uninterrupted strip.
+            # A single grey line is common in the scenery. Require a title or
+            # shield alongside it. A short anchored health fill can survive
+            # even when the track blends into the background.
             strip = np.asarray(top_strip.convert("RGB"), dtype=np.int16)
-            left, right = round(width * .351), round(width * .48)
-            top, bottom = round(game_height * .038), round(game_height * .075)
+            title = strip[round(game_height*.008):round(game_height*.045),
+                          round(width*.34):round(width*.66)]
+            if not title.size:
+                return 0.
+            white = (title.min(axis=2) > 145) & (np.ptp(title, axis=2) < 95)
+            named = .012 < white.mean() < .42
+            badge = strip[round(game_height*.045):round(game_height*.073),
+                          round(width*.313):round(width*.329)]
+            shield = (badge.size > 0 and .12 < (badge.min(axis=2) > 175).mean() < .65
+                      and (badge.max(axis=2) < 110).mean() > .20)
+            if (named or shield) and boss_bar_present(top_strip, (width, game_height), require_secondary=False):
+                return 1.
+            left, right = round(width*.353), round(width*.48)
             red, green, blue = np.moveaxis(strip[:, left:right], -1, 0)
-            warm = (red > 180) & (red > green * 1.16) & (green > blue * 1.25)
-            anchor = max(1, round(width * .015))
-            stable = (warm[:, :anchor].mean(axis=1) > .60) & (warm.mean(axis=1) > .80)
+            warm = (red > 165) & (red > green * 1.12) & (green > blue * 1.25)
+            anchor = max(1, round(width*.008))
+            stable = warm[:, :anchor].mean(axis=1) > .60
+            if not (named or shield):
+                stable &= warm.mean(axis=1) > .80
             edges = np.flatnonzero(np.diff(np.r_[False, stable, False]))
-            return float(any(top <= start < bottom and game_height * .003 <= end-start <= game_height * .014
+            return float(any(game_height*.038 <= start < game_height*.075
+                             and game_height*.003 <= end-start <= game_height*.014
                              for start, end in zip(edges[::2], edges[1::2])))
+
+    @staticmethod
+    def _4c_target_locked(screenshot: Path) -> bool:
+        """Look for the gold rim around the white target glyph above middle mouse."""
+        try:
+            with Image.open(screenshot) as source:
+                w, h = source.size
+                top = max(0, h - round(w*9/16))
+                roi = source.crop((round(w*.726), top+round((h-top)*.866),
+                                   round(w*.784), top+round((h-top)*.932)))
+                pixels = np.asarray(roi.convert("RGB").resize((112, 72)), dtype=np.int16)
+        except OSError:
+            return False
+        r, g, b = np.moveaxis(pixels, -1, 0)
+        gold = (r > 160) & (g > 115) & (r > g) & (g > b+38)
+        if gold.sum() < 45:
+            return False
+        white = pixels.min(axis=2) > 185
+        # Require a ring across several quadrants, not a patch of gold scenery.
+        y, x = np.mgrid[26:49:2, 30:83:2]
+        angles = np.arange(24)*np.pi/12
+        for radius in (16, 18, 20, 22):
+            dy = np.rint(radius*np.sin(angles)).astype(int)
+            dx = np.rint(radius*np.cos(angles)).astype(int)
+            rim = gold[y[..., None]+dy, x[..., None]+dx]
+            for cy, cx in zip(y[rim.sum(axis=2) >= 15], x[rim.sum(axis=2) >= 15]):
+                center = np.s_[cy-10:cy+10, cx-10:cx+10]
+                if white[center].mean() > .09 and gold[center].mean() < .12:
+                    return True
+        return False

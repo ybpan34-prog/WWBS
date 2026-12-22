@@ -341,6 +341,16 @@ class RotationClock:
         self._pending_windup = None
         self._skip_next_windup = False
 
+    def delay_visit(self, seconds):
+        """Freeze the local timeline during a 4C recheck, never the battle timeout."""
+        self.visit_deadline += seconds
+        self.next_attack += seconds
+        self.module_ready_at += seconds
+        self.cast_ready_at += seconds
+        if self.active is not None:
+            item, until = self.active
+            self.active = (item, min(self.action_deadline, until + seconds))
+
     def _next_slot(self, now):
         for distance in range(1, len(self.slots)+1):
             slot = self.slots[(self.slot_index + distance) % len(self.slots)]
@@ -445,7 +455,8 @@ class RotationClock:
         return {"kind": "left_click", "module": item}
 
     def next_action(self, now):
-        if now < self.module_ready_at:
+        # A module gap must not postpone a visit that has already expired.
+        if now < self.module_ready_at and now < self.action_deadline:
             active = self.active
             if not active or active[0]["kind"] != "attack_seconds":
                 return None

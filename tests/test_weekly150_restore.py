@@ -25,12 +25,17 @@ def structure(value):
 class Weekly150RestoreTests(unittest.TestCase):
     def test_original_weekly_methods_matcher_templates_and_steps_match_release(self):
         provenance = json.loads((ROOT/'tests/fixtures/weekly150-provenance.json').read_text(encoding='utf-8'))
+        # Saved games and interruptible polling shipped in 1.6.9. Keep the
+        # original release record intact for every other method and asset.
+        overrides = json.loads((ROOT/'tests/fixtures/weekly169-overrides.json').read_text())
+        expected_methods = provenance['methods'] | overrides['methods']
         module = ast.parse((ROOT/'tasks/weekly_150.py').read_text(encoding='utf-8'))
         cls = next(n for n in module.body if isinstance(n, ast.ClassDef))
+        self.assertCountEqual([n.name for n in cls.body if isinstance(n, ast.FunctionDef)], expected_methods.keys())
         for node in cls.body:
             if isinstance(node, ast.FunctionDef):
                 self.assertEqual(hashlib.sha256(json.dumps(structure(node), sort_keys=True).encode()).hexdigest(),
-                                 provenance['methods'][node.name], node.name)
+                                 expected_methods[node.name], node.name)
         # Git's Windows checkout can translate LF to CRLF. Verify the original
         # text while allowing that encoding-only checkout transformation.
         self.assertEqual(hashlib.sha256((ROOT/'tasks/weekly_matcher_150.py').read_text(encoding='utf-8').encode()).hexdigest(),
@@ -51,7 +56,8 @@ class Weekly150RestoreTests(unittest.TestCase):
         host = TaskRunner(Mock(), Mock(), dry_run=False, max_cycles=13)
         task = original_task()
         task.steps[0].threshold = .5
-        with patch.object(OriginalRunner, 'run_task') as run:
+        with patch.object(VerifiedDailyNavigation, 'try_weekly_entry', return_value=False), \
+                patch.object(OriginalRunner, 'run_task') as run:
             host.run_task(task)
         self.assertEqual(run.call_args.args[0].steps[0].threshold, .82)
         isolated = from_host(host)
@@ -89,8 +95,12 @@ class DailyWeeklyReturnTests(unittest.TestCase):
         host._capture_for_matching = Mock()
         host._sleep_interruptible = Mock()
         host._panel = Mock(return_value=True)
-        host._weekly_travel_page_present = Mock(side_effect=[s == 'pending' for s in states])
-        host._weekly_completion_confirmed = Mock(side_effect=[s == 'completed' for s in states])
+        host._open_activity_page = Mock(return_value=True)
+        factory = patch('tasks.daily_verified.WeeklyRewardsVision')
+        vision = factory.start()
+        self.addCleanup(factory.stop)
+        vision.return_value.guide_status.side_effect = [None if s == 'unknown' else s for s in states]
+        vision.return_value.inactive_tab.return_value.center = (645, 142)
         host._tap = Mock(return_value=True)
         host._ratio_point = Mock(return_value=(62, 160))
         host._close_page = Mock()
@@ -102,13 +112,14 @@ class DailyWeeklyReturnTests(unittest.TestCase):
         nav, host = self.navigation(['pending']*3)
         nav._continue_daily_into_weekly_travel()
         host._open_terminal_destination.assert_called_once_with('索拉指南')
+        host._open_activity_page.assert_called_once()
         host._start_weekly_travel_from_selected_page.assert_called_once()
         host._tap.assert_not_called()
 
     def test_unknown_page_is_retried_not_assumed_complete(self):
         nav, host = self.navigation(['unknown', 'pending', 'pending', 'pending'])
         nav._continue_daily_into_weekly_travel()
-        host._tap.assert_called_once()
+        host._tap.assert_called_once_with((645, 142))
         host._close_page.assert_not_called()
         host._start_weekly_travel_from_selected_page.assert_called_once()
 

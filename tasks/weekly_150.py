@@ -1,6 +1,6 @@
 """Weekly execution copied from v1.5.0, commit 638a505716ac72c7778a1959a522b8b71632968a.
 
-Only module imports, template storage location and the host entry adapters differ.
+Later releases add saved-game handling, interruptible polling and host entry adapters.
 This runner does not inherit any newer task runner or weekly recognition code.
 """
 import random
@@ -678,7 +678,12 @@ def from_host(host):
 
 
 def run_weekly(host):
-    return from_host(host).run_task(original_task())
+    from tasks.daily_verified import VerifiedDailyNavigation
+    runner = from_host(host)
+    if not host.dry_run and VerifiedDailyNavigation(host).try_weekly_entry(runner):
+        return
+    if not host.stop_event.is_set():
+        return runner.run_task(original_task())
 
 
 def continue_from_daily(host):

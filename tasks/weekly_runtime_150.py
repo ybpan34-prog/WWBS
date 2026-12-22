@@ -7,7 +7,9 @@ from pathlib import Path
 import time
 from dataclasses import replace
 
+import numpy as np
 from PIL import Image
+from tasks.weekly_clicks import SKIP_TEMPLATES
 
 from tasks.weekly_150 import TaskRunner as OriginalRunner, original_task, APP_DIR
 from tasks.models import Step, TaskSafetyStop
@@ -21,6 +23,8 @@ from windows_client import BlankGameCapture
 
 # Both matchers compute normalized correlation and reject low-detail windows.
 _match_single_scale_gray = _match_gameplay_gray if cv2 is not None else _fft_match
+MENU_THRESHOLD = .80
+NEIGHBOR_THRESHOLD = .86
 DAY_BUTTONS = frozenset(('menu3.png', 'menu5.png', 'menu7.png', 'menu9.png', 'menu92.png'))
 
 
@@ -110,6 +114,7 @@ class WeeklyRuntime(OriginalRunner):
         self.weekly_test_mode = weekly_test_mode
         self.matcher = SessionMatcher(self.template_root, self.log)
         self._last_frame = None
+        self._day_before_click = None
         self._expected_template = None
         self._exit_click_at = None
         self._failed_template = None
@@ -158,8 +163,20 @@ class WeeklyRuntime(OriginalRunner):
         except WeeklyCapReached:
             self._stop_at_cap()
 
+    def start_from_guide(self):
+        # A fresh entry must not resume a stale menu checkpoint from an earlier run.
+        self._resume_template = None
+        self._standalone_entry = True
+        return self._start_weekly_travel_from_selected_page()
+
     def _run_default_weekly_from_daily(self):
         try:
+            if getattr(self, '_standalone_entry', False):
+                start, cycle = original_task().steps
+                self._run_step(start)
+                if not self.stop_event.is_set():
+                    self._run_image_cycle(cycle)
+                return
             return super()._run_default_weekly_from_daily()
         except WeeklyCapReached:
             self._stop_at_cap()
@@ -203,6 +220,9 @@ class WeeklyRuntime(OriginalRunner):
         return find('menu95.png', (.77, .025, .87, .105), .88)
 
     def _find_image(self, step):
+        # Preserve explicit thresholds and the historical task definition.
+        if step.threshold == .82 and step.template.startswith('menu'):
+            step = replace(step, threshold=MENU_THRESHOLD)
         previous = self._expected_template
         self._expected_template = step.template
         try:
@@ -215,7 +235,19 @@ class WeeklyRuntime(OriginalRunner):
                 self._capture_for_matching(path)
                 match = self.matcher.find(path, step.template, step.threshold, self._fast_scales())
                 return (*match.center, match.score)
-            return super()._find_image(step)
+            result = super()._find_image(step)
+            if not self.dry_run and step.template in DAY_BUTTONS | SKIP_TEMPLATES:
+                # A button may already be visible while the transition still eats input.
+                self._sleep_interruptible(.45)
+                if self.stop_event.is_set():
+                    raise RuntimeError('周常已停止。')
+                path = APP_DIR/'_runtime_screenshot.png'
+                self._capture_for_matching(path)
+                match = self.matcher.find(path, step.template, step.threshold, self._fast_scales())
+                if max(abs(a-b) for a, b in zip(result[:2], match.center)) > 5:
+                    raise RuntimeError('按钮尚未稳定，等待重新定位。')
+                return (*match.center, match.score)
+            return result
         except RuntimeError:
             self._failed_template = step.template
             raise
@@ -223,11 +255,40 @@ class WeeklyRuntime(OriginalRunner):
             self._expected_template = previous
 
     def _random_click_point(self, match, offset_x, offset_y):
-        if self._expected_template in ('menu96.png', 'menu97.png', 'menu99.png'):
+        if self._expected_template in DAY_BUTTONS | SKIP_TEMPLATES | {'menu96.png', 'menu97.png', 'menu99.png'}:
             # These are irregular star/circle buttons. The rectangle's corners
             # include transparent/noninteractive pixels, so do not jitter here.
             return match.center
         return super()._random_click_point(match, offset_x, offset_y)
+
+    @staticmethod
+    def _day_signature(path):
+        # Compare the stage/day labels, not the animated pieces on the board.
+        with Image.open(path) as frame:
+            w, h = frame.size
+            labels = frame.crop((round(w*.055), round(h*.092), round(w*.14), round(h*.176)))
+            return np.asarray(labels.convert('L').resize((150, 84))) > 180
+
+    def _retry_day(self, previous, matches):
+        from tasks.weekly_restart import next_day_match
+        if self._day_before_click is None or self.stop_event.is_set():
+            return
+        path = APP_DIR/'_runtime_screenshot.png'
+        self._capture_for_matching(path)
+        if self.stop_event.is_set():
+            return
+        try:
+            button = next_day_match(path)
+        except RuntimeError:
+            return
+        before = self._day_before_click
+        current = self._day_signature(path)
+        if (before.sum() < 50 or np.mean(before != current) > .004
+                or button.center != matches[previous.template].center):
+            self.log('    阶段、天数或按钮位置发生变化，取消补点。')
+            return
+        self.log('    连续确认仍在同一天，重新点击进入下一天。')
+        self._click_cycle_template(previous, *button.center, recovery=True)
 
     def _click_cycle_template(self, step, x, y, recovery=False):
         if self.stop_event.is_set():
@@ -260,6 +321,10 @@ class WeeklyRuntime(OriginalRunner):
             self.last_clicked_image_step = step
             self._exit_click_at = time.monotonic()
             return result
+        if not recovery and step.template in DAY_BUTTONS:
+            self._day_before_click = self._day_signature(self._last_frame) if self._last_frame else None
+        if self.stop_event.is_set():
+            return
         result = super()._click_cycle_template(step, x, y, recovery)
         if step.template == 'menu2.png':
             matches = self._probe_neighbors('menu2.png')
@@ -369,11 +434,11 @@ class WeeklyRuntime(OriginalRunner):
                     if name in DAY_BUTTONS:
                         if not day_checked:
                             day_checked = True
-                            day_match = self.matcher.find(path, name, .82, self._fast_scales())
-                        if day_match is not None and day_match.score >= (.82 if name == anchor else .88):
+                            day_match = self.matcher.find(path, name, MENU_THRESHOLD, self._fast_scales())
+                        if day_match is not None and day_match.score >= (MENU_THRESHOLD if name == anchor or anchor in SKIP_TEMPLATES else NEIGHBOR_THRESHOLD):
                             current[name] = day_match
                     else:
-                        current[name] = self.matcher.find(path, name, .82 if name == anchor else .88, self._fast_scales())
+                        current[name] = self.matcher.find(path, name, MENU_THRESHOLD if name == anchor else NEIGHBOR_THRESHOLD, self._fast_scales())
                 except RuntimeError:
                     pass
             stable = current
@@ -519,9 +584,24 @@ class WeeklyRuntime(OriginalRunner):
                 if next_name in forward and not backward:
                     if step.template in self._completed_templates:
                         raise WeeklyAdvanced(next_name)
-                if backward and forward:
+                # menu3/5/7/9/92 all match the same next-day caption. They
+                # cannot establish that the day advanced or block a verified retry.
+                retry_day = (previous_step is not None and previous_step.template in DAY_BUTTONS
+                             and previous_step.template in matches and step.template in SKIP_TEMPLATES
+                             and not (set(matches) - DAY_BUTTONS))
+                retry_skip = (previous_step is not None and previous_step.template in SKIP_TEMPLATES
+                              and previous_step.template in matches and step.template in DAY_BUTTONS
+                              and not (set(matches) - SKIP_TEMPLATES))
+                if retry_skip:
+                    if misses in (2, 4) and previous_step.template not in self._completed_templates:
+                        self._click_cycle_template(previous_step, *matches[previous_step.template].center, recovery=True)
+                elif retry_day:
+                    if misses in (2, 4) and previous_step.template not in self._completed_templates:
+                        self._retry_day(previous_step, matches)
+                elif backward and forward:
                     self.log('    前后模板同时匹配，可能是重复按钮图案；暂不跳步，继续复核。')
-                if (misses in (2, 4) and previous_step is not None
+                elif (misses in (2, 4) and previous_step is not None
+                        and previous_step.template not in DAY_BUTTONS | SKIP_TEMPLATES
                         and previous_step.template in matches
                         and previous_step.template not in self._completed_templates and not forward):
                     match = matches[previous_step.template]
