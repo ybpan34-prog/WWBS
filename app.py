@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import webbrowser
 from urllib.parse import quote
@@ -40,6 +41,10 @@ from desktop_pet import DesktopPet
 from chat_history import ChatHistory
 from update_manager import (create_update_work, download_asset, refresh_release_asset, prepare_update, install_script,
                             signal_update_ready)
+from update_routes import github_open
+from update_auth import (StoredUpdateToken, TokenCheckResult, check_update_token, load_update_auth,
+                         load_update_token, mask_update_token, normalize_update_token, save_update_token,
+                         token_expiry_text, update_error_text, update_request_headers)
 from local_settings import (apply_import, bootstrap_own_settings, default_search_roots,
                             discover_latest, discovery_needed, prepare_import, save_discovery_state,
                             snapshot_settings, describe_import, save_import_receipt, verify_import_receipt, changed_settings, excluded_settings_source)
@@ -190,6 +195,7 @@ DAILY_CONFIG = USER_SETTINGS_DIR / "daily-settings.json"
 UI_CONFIG = USER_SETTINGS_DIR / "ui-settings.json"
 APP_SETTINGS_CONFIG = USER_SETTINGS_DIR / "app-settings.json"
 CONNECTION_CONFIG = USER_SETTINGS_DIR / "connection-settings.json"
+UPDATE_AUTH_CONFIG = USER_SETTINGS_DIR / "github-update-auth.json"
 RAIN_CONFIG = USER_SETTINGS_DIR / 'rain-settings.json'
 RAIN_MUSIC_ASSET = APP_DIR / 'assets' / 'rain' / '雨爱.mp3'
 UPDATE_NOTICE_CONFIG = COMBAT_PRESETS_CONFIG.with_name('update-notice.json')
@@ -1203,6 +1209,11 @@ class App:
         self.agent_api_key = StringVar(value=agent_config.api_key)
         self.cartethyia_agent_endpoint.trace_add('write', lambda *_: self.agent_api_key.set(""))
         self.agent_bridge_token = StringVar(value=agent_config.bridge_token)
+        saved_update_auth = load_update_auth(UPDATE_AUTH_CONFIG)
+        self.github_update_token = StringVar(value=saved_update_auth.token)
+        self.github_update_status = StringVar(value=self._github_update_status_text(saved_update_auth))
+        self._update_token_checking = False
+        self._update_token_check_id = 0
         self.agent_discovered_choice = StringVar()
         self._discovered_models = {}
         self._model_scan_busy = False
@@ -5387,6 +5398,8 @@ class App:
         scan_status.pack(fill=X, pady=(8, 0))
         scan_status.bind('<Configure>', lambda event: scan_status.configure(wraplength=max(180, event.width-4)))
 
+        self._build_update_token_settings()
+
         daily_box = self._card_body(self.settings_tab)
         daily_box.pack(fill=X, pady=(0, 14))
         Label(daily_box, text='日常光球搜索', font=(FONT_FAMILY, 11, 'bold'), bg=COLORS['panel_alt']).pack(anchor='w')
@@ -5491,6 +5504,141 @@ class App:
 
         self._update_mode_label()
         self._bind_mousewheel_tree(self.settings_tab, self.settings_scroll_canvas)
+
+    @staticmethod
+    def _github_update_status_text(saved: StoredUpdateToken) -> str:
+        token = saved.token
+        if not token:
+            return "未设置 Token：当前使用匿名额度（每个出口 IP 每小时 60 次）。"
+        masked = mask_update_token(token)
+        if not saved.verified:
+            return f"已保存 Token（{masked}）：点击「保存并验证」可刷新可用时长。"
+        expiry = token_expiry_text(saved.expires_at, saved.expiration_declared)
+        if saved.expires_at is not None and saved.expires_at <= datetime.now(timezone.utc):
+            return f"已保存 Token（{masked}）：{expiry}。请重新填写并验证有效 Token。"
+        return f"已保存 Token（{masked}）：{expiry}。"
+
+    def _build_update_token_settings(self) -> None:
+        box = self._card_body(self.settings_tab)
+        box.pack(fill=X, pady=(0, 14))
+        Label(box, text="GitHub Token（可选）", font=(FONT_FAMILY, 11, "bold"),
+              bg=COLORS["panel_alt"]).pack(anchor="w")
+        hint = Label(
+            box,
+            text="GitHub API 匿名访问有速率限制；不填写时仍使用匿名配额（每个出口 IP 每小时 60 次）。\n"
+                 "填写并验证自己的 GitHub Token 后使用独立配额（通常每小时 5000 次），"
+                 "更新检查与下载仍由 GitHub 提供。\n"
+                 "建议使用只读 Token，无需授予其他权限。",
+            bg=COLORS["panel_alt"], fg=COLORS["muted"], justify=LEFT, anchor="w",
+        )
+        hint.pack(fill=X, pady=(6, 8))
+        hint.bind("<Configure>", lambda event: hint.configure(wraplength=max(180, event.width-4)))
+        row = Frame(box, bg=COLORS["panel_alt"])
+        row.pack(fill=X, pady=3)
+        Label(row, text="GitHub Token", width=12, anchor="w", bg=COLORS["panel_alt"]).pack(side=LEFT)
+        self._rounded_entry(row, textvariable=self.github_update_token, show="*", width=42).pack(
+            side=LEFT, fill=X, expand=True)
+        actions = Frame(box, bg=COLORS["panel_alt"])
+        actions.pack(fill=X, pady=(8, 3))
+        self._update_token_save_button = self._ui_button(
+            actions, text="保存并验证", style="Primary.TButton", width=10,
+            command=self._save_github_update_token)
+        self._update_token_save_button.pack(side=LEFT)
+        self._ui_button(actions, text="清除 Token", width=9,
+                        command=self._clear_github_update_token).pack(side=LEFT, padx=(8, 0))
+        self._wrap_button_row(actions)
+        status_label = Label(box, textvariable=self.github_update_status, bg=COLORS["panel_alt"],
+                             fg=COLORS["muted"], justify=LEFT, anchor="w")
+        status_label.pack(fill=X, pady=(6, 0))
+        status_label.bind("<Configure>", lambda event: status_label.configure(wraplength=max(180, event.width-4)))
+
+    def _set_update_token_saving(self, saving: bool) -> None:
+        self._update_token_checking = saving
+        button = getattr(self, "_update_token_save_button", None)
+        if button is not None:
+            try:
+                button.configure(state="disabled" if saving else "normal")
+            except (TclError, RuntimeError):
+                pass
+
+    def _save_github_update_token(self) -> bool:
+        try:
+            token = normalize_update_token(self.github_update_token.get())
+        except ValueError as exc:
+            self.github_update_status.set(f"格式错误：{exc} 原有 Token 未改动。")
+            self.status.set("GitHub Token 格式无效，未保存")
+            return False
+        if not token:
+            return self._clear_github_update_token()
+        if getattr(self, "_update_token_checking", False):
+            return False
+        self._update_token_check_id = getattr(self, "_update_token_check_id", 0) + 1
+        check_id = self._update_token_check_id
+        self._set_update_token_saving(True)
+        self.github_update_status.set("正在验证 Token 是否可用…")
+        self.status.set("正在验证 GitHub Token…")
+
+        def work() -> None:
+            try:
+                result = check_update_token(token)
+            except Exception as exc:
+                result = TokenCheckResult(False, error=f"验证失败：{exc}，未保存。")
+            try:
+                self.root.after(0, lambda: self._finish_update_token_check(check_id, token, result))
+            except (RuntimeError, TclError):
+                pass
+
+        threading.Thread(target=work, name="wwbs-update-token-check", daemon=True).start()
+        return True
+
+    def _finish_update_token_check(self, check_id: int, token: str, result: TokenCheckResult) -> None:
+        if check_id != getattr(self, "_update_token_check_id", 0):
+            return
+        self._set_update_token_saving(False)
+        try:
+            current = normalize_update_token(self.github_update_token.get())
+        except ValueError:
+            current = None
+        if current != token:
+            self.github_update_status.set("Token 输入已更改，本次验证结果未保存；请重新点击「保存并验证」。")
+            self.status.set("GitHub Token 未保存")
+            return
+        if not result.valid:
+            message = result.error or "Token 验证失败，未保存。"
+            if load_update_token(UPDATE_AUTH_CONFIG):
+                message += " 原有 Token 仍保留。"
+            self.github_update_status.set(message)
+            self.status.set("GitHub Token 验证失败，未保存")
+            return
+        try:
+            save_update_token(UPDATE_AUTH_CONFIG, token, expires_at=result.expires_at,
+                              expiration_declared=result.expiration_declared, verified=True)
+        except (OSError, ValueError) as exc:
+            self.github_update_status.set(f"Token 已验证可用，但无法加密保存：{exc}")
+            messagebox.showerror("保存失败", f"GitHub Token 已验证可用，但无法加密保存：\n{exc}", parent=self.root)
+            self.status.set("GitHub Token 未保存")
+            return
+        self.github_update_token.set(token)
+        expiry = token_expiry_text(result.expires_at, result.expiration_declared)
+        quota = ""
+        if result.limit:
+            quota = f" 当前 API 配额 {result.limit} 次/小时，剩余 {result.remaining or 0} 次。"
+        self.github_update_status.set(f"Token 可用（{mask_update_token(token)}）：{expiry}。{quota}")
+        self.status.set("GitHub Token 验证成功，已加密保存")
+
+    def _clear_github_update_token(self) -> bool:
+        self._update_token_check_id = getattr(self, "_update_token_check_id", 0) + 1
+        self._set_update_token_saving(False)
+        try:
+            save_update_token(UPDATE_AUTH_CONFIG, "")
+        except (OSError, ValueError) as exc:
+            self.github_update_status.set(f"清除失败：{exc}")
+            messagebox.showerror("清除失败", f"无法清除 GitHub Token：\n{exc}", parent=self.root)
+            return False
+        self.github_update_token.set("")
+        self.github_update_status.set(self._github_update_status_text(StoredUpdateToken()))
+        self.status.set("已清除 GitHub Token，恢复匿名更新额度")
+        return True
 
     def _build_rain_settings(self):
         box = self._card_body(self.settings_tab)
@@ -6711,14 +6859,16 @@ class App:
             self.status.set("正在检查远程更新...")
 
         def work() -> None:
+            token = load_update_token(UPDATE_AUTH_CONFIG)
             try:
                 release_list = UPDATE_API_URL.replace('/latest', '?per_page=10')
                 urls = (release_list, UPDATE_API_URL) if self._version_tuple(APP_VERSION)[3] < 3 else (UPDATE_API_URL, release_list)
                 for index, url in enumerate(urls):
                     try:
-                        request = urllib.request.Request(url,
-                            headers={"User-Agent": f"wwbs/{APP_VERSION}", 'Cache-Control':'no-cache'})
-                        with urllib.request.urlopen(request, timeout=8) as response:
+                        headers = update_request_headers(url, token, {
+                            "User-Agent": f"wwbs/{APP_VERSION}", 'Cache-Control': 'no-cache'})
+                        request = urllib.request.Request(url, headers=headers)
+                        with github_open(request, timeout=8) as response:
                             raw = response.read(2*1024*1024+1)
                         if len(raw) > 2*1024*1024:
                             raise ValueError('版本信息过大')
@@ -6727,6 +6877,11 @@ class App:
                             [releases] if isinstance(releases, dict) else releases)
                         asset = dict(asset, _wwbs_verified_at=time.monotonic())
                         break
+                    except urllib.error.HTTPError as exc:
+                        # Auth failures and rate limits will fail again on the
+                        # alternate endpoint; do not spend another request.
+                        if exc.code in (401, 403, 429) or index == len(urls) - 1:
+                            raise
                     except (OSError, ValueError, RuntimeError):
                         if index == len(urls) - 1:
                             raise
@@ -6737,7 +6892,7 @@ class App:
             except Exception as exc:
                 if automatic:
                     return
-                error_text = str(exc)
+                error_text = update_error_text(exc, token_configured=bool(token))
                 self.root.after(0, lambda: self._show_update_error(error_text))
 
         self.update_worker = threading.Thread(target=work, daemon=True)
@@ -7399,11 +7554,12 @@ class App:
             target_dir = Path(sys.executable).resolve().parent
             work_dir = create_update_work(target_dir)
             zip_path = work_dir / UPDATE_ASSET_NAME
+            token = load_update_token(UPDATE_AUTH_CONFIG)
             if not 0 <= time.monotonic()-asset.get('_wwbs_verified_at', float('-inf')) <= 120:
                 phase = '刷新安装包信息'
                 self._update_events.put(('phase',phase))
                 try:
-                    asset=refresh_release_asset(asset,tag,cancelled=self._update_cancelled.is_set)
+                    asset=refresh_release_asset(asset,tag,cancelled=self._update_cancelled.is_set,token=token)
                 except RuntimeError:
                     self._update_events.put(('phase','尝试已有官方链接'))
             phase = '下载安装包'
@@ -7426,7 +7582,8 @@ class App:
                            cancelled=self._update_cancelled.is_set,
                            cache_dir=target_dir/'.wwbs-update-cache',
                            status=lambda text:self._update_events.put(('phase',text)),
-                           refresh=lambda:refresh_release_asset(asset,tag,cancelled=self._update_cancelled.is_set)) or asset
+                           refresh=lambda:refresh_release_asset(asset,tag,cancelled=self._update_cancelled.is_set,token=token),
+                           token=token) or asset
 
             phase = '校验安装包'
             if self._update_cancelled.is_set():
