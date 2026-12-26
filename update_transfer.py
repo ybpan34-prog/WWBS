@@ -13,6 +13,7 @@ import urllib.request
 from update_routes import (
     DownloadRoutes, RangesUnavailable, check_download_url, check_range, fresh_url, release_api_url,
 )
+from update_auth import update_request_headers
 
 
 @contextmanager
@@ -55,7 +56,7 @@ def _copy(source, destination):
 
 
 def download_ranges(asset, destination, *, version, progress, cancelled, opener,
-                    cache_dir, status, sleep=time.sleep):
+                    cache_dir, status, sleep=time.sleep, token=''):
     """Return False only for a server without ranges; never accept unverified bytes."""
     size = int(asset.get('size') or 0)
     digest = str(asset.get('digest') or '')
@@ -65,11 +66,11 @@ def download_ranges(asset, destination, *, version, progress, cancelled, opener,
     folder = Path(cache_dir)/checksum
     with cache_lock(folder):
         return _download(asset, destination, size, checksum, folder, version,
-                         progress, cancelled, opener, status, sleep)
+                         progress, cancelled, opener, status, sleep, token)
 
 
 def _download(asset, destination, size, checksum, folder, version,
-              progress, cancelled, opener, status, sleep):
+              progress, cancelled, opener, status, sleep, token=''):
     if cancelled():
         raise InterruptedError('更新已取消，下载断点已保留')
     complete = folder/'complete.zip'
@@ -78,14 +79,14 @@ def _download(asset, destination, size, checksum, folder, version,
         _copy(complete, destination)
         progress(size, size)
         return True
-    headers = {'User-Agent':'wwbs/'+version, 'Accept':'application/octet-stream',
-               'Accept-Encoding':'identity', 'Cache-Control':'no-cache'}
+    base_headers = {'User-Agent':'wwbs/'+version, 'Accept':'application/octet-stream',
+                    'Accept-Encoding':'identity', 'Cache-Control':'no-cache'}
     # Resolve once. Every worker uses the same immutable signed asset URL, so a
     # release replaced during the transfer cannot silently mix multiple builds.
     urls = [fresh_url(asset['browser_download_url'])]
     if api := release_api_url(asset):
         urls.append(fresh_url(api))
-    routes = DownloadRoutes(urls, headers, size, opener, cancelled, status)
+    routes = DownloadRoutes(urls, base_headers, size, opener, cancelled, status, token=token)
     try:
         routes.select()
     except RangesUnavailable:
@@ -113,7 +114,9 @@ def _download(asset, destination, size, checksum, folder, version,
                 offset = counts[index]
                 chunk_end = min(end, start+offset+4*1024*1024-1)
                 selected, generation = routes.route()
-                request = urllib.request.Request(selected, headers=dict(headers, Range=f'bytes={start+offset}-{chunk_end}'))
+                headers = update_request_headers(selected, token,
+                                                 dict(base_headers, Range=f'bytes={start+offset}-{chunk_end}'))
+                request = urllib.request.Request(selected, headers=headers)
                 try:
                     with opener(request, timeout=8) as response:
                         check_download_url(response.geturl())

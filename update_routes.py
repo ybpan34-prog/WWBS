@@ -6,6 +6,8 @@ import time
 import urllib.request
 from urllib.parse import urlsplit
 
+from update_auth import is_github_api_url, update_request_headers
+
 
 GITHUB_DOWNLOAD_HOSTS = {
     'github.com', 'api.github.com', 'release-assets.githubusercontent.com',
@@ -34,7 +36,12 @@ def check_download_url(url):
 class GitHubRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         check_download_url(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        # urllib copies all request headers on redirect. The API token may only
+        # go to api.github.com, never to the signed CDN URL it redirects to.
+        if redirected is not None and not is_github_api_url(newurl):
+            redirected.remove_header('Authorization')
+        return redirected
 
 
 github_open = urllib.request.build_opener(GitHubRedirectHandler()).open
@@ -54,17 +61,19 @@ def fresh_url(url):
 
 
 class DownloadRoutes:
-    def __init__(self, urls, headers, size, opener, cancelled, status):
+    def __init__(self, urls, headers, size, opener, cancelled, status, token=''):
         self.remaining = iter(urls)
         self.headers, self.size = headers, size
         self.opener, self.cancelled, self.status = opener, cancelled, status
+        self.token = str(token or '').strip()
         self.current = None
         self.generation = 0
         self.lock = threading.Lock()
 
     def _probe(self, url):
         check_download_url(url)
-        request = urllib.request.Request(url, headers=dict(self.headers, Range='bytes=0-0'))
+        headers = update_request_headers(url, self.token, dict(self.headers, Range='bytes=0-0'))
+        request = urllib.request.Request(url, headers=headers)
         with self.opener(request, timeout=8) as response:
             resolved = response.geturl()
             check_download_url(resolved)

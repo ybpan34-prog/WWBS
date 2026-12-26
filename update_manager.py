@@ -16,6 +16,7 @@ import uuid
 from urllib.parse import quote, urlsplit
 
 from local_settings import SETTINGS
+from update_auth import update_error_text, update_request_headers
 from update_transfer import download_ranges
 from update_routes import check_download_url, fresh_url, github_open, release_api_url
 
@@ -29,7 +30,7 @@ def create_update_work(target: Path) -> Path:
     return path
 
 
-def refresh_release_asset(asset, tag, *, opener=urllib.request.urlopen, cancelled=lambda: False):
+def refresh_release_asset(asset, tag, *, opener=github_open, cancelled=lambda: False, token=''):
     """Refresh an asset by release tag, including its immutable ID and checksum."""
     parts=urlsplit(str(asset.get('browser_download_url','')))
     path=re.fullmatch(r'/([^/]+)/([^/]+)/releases/download/[^/]+/([^/]+)',parts.path)
@@ -38,8 +39,9 @@ def refresh_release_asset(asset, tag, *, opener=urllib.request.urlopen, cancelle
     if cancelled():
         raise InterruptedError('更新已取消，原程序未改动')
     url=f'https://api.github.com/repos/{path[1]}/{path[2]}/releases/tags/{quote(tag,safe="")}?wwbs_update={time.time_ns()}'
-    request=urllib.request.Request(url,headers={'User-Agent':'WWBS/updater','Cache-Control':'no-cache',
-                                               'Accept':'application/vnd.github+json'})
+    headers=update_request_headers(url, token, {'User-Agent':'WWBS/updater','Cache-Control':'no-cache',
+                                                'Accept':'application/vnd.github+json'})
+    request=urllib.request.Request(url,headers=headers)
     try:
         with opener(request,timeout=8) as response:
             raw=response.read(2*1024*1024+1)
@@ -54,12 +56,12 @@ def refresh_release_asset(asset, tag, *, opener=urllib.request.urlopen, cancelle
             raise ValueError('当前版本的安装包尚未上传完成，请稍后重试')
         return dict(fresh)
     except (urllib.error.URLError,OSError,http.client.HTTPException,ValueError) as exc:
-        raise RuntimeError('刷新安装包信息失败：'+str(exc)) from exc
+        raise RuntimeError('刷新安装包信息失败：'+update_error_text(exc, token_configured=bool(token))) from exc
 
 
 def download_asset(asset: dict, destination: Path, *, version: str, progress=lambda *_: None,
                    cancelled=lambda: False, opener=github_open, sleep=time.sleep,
-                   refresh=None, cache_dir=None, status=lambda _text: None) -> dict:
+                   refresh=None, cache_dir=None, status=lambda _text: None, token: str = '') -> dict:
     asset=dict(asset)
     errors = []
     restart=False
@@ -78,7 +80,8 @@ def download_asset(asset: dict, destination: Path, *, version: str, progress=lam
             try:
                 if download_ranges(asset, destination, version=version, progress=progress,
                         cancelled=cancelled, opener=opener, sleep=sleep,
-                        cache_dir=cache_dir or destination.parent/'.wwbs-download-cache', status=status):
+                        cache_dir=cache_dir or destination.parent/'.wwbs-download-cache', status=status,
+                        token=token):
                     return asset
                 ranges=False
             except InterruptedError:
@@ -101,6 +104,7 @@ def download_asset(asset: dict, destination: Path, *, version: str, progress=lam
         check_download_url(url)
         headers = {'User-Agent': 'wwbs/'+version, 'Cache-Control': 'no-cache',
                    'Accept': 'application/octet-stream', 'Accept-Encoding':'identity'}
+        headers = update_request_headers(url, token, headers)
         offset=destination.stat().st_size if attempt and destination.exists() and not restart else 0
         if offset and (not expected or offset>=expected):
             offset=0
