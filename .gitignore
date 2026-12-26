@@ -48,6 +48,7 @@ local-settings-discovery.json
 combat-settings.json
 ui-settings.json
 connection-settings.json
+github-update-auth.json
 rain-settings.json
 local-settings-import.json
 

@@ -51,7 +51,8 @@ class UpdateDiscoveryTests(unittest.TestCase):
             worker = Mock()
             worker.start.side_effect = target
             return worker
-        with patch('app.urllib.request.urlopen', return_value=response) as opened, \
+        with patch('app.github_open', return_value=response) as opened, \
+                patch('app.load_update_token', return_value=''), \
                 patch('app.threading.Thread', side_effect=dispatch) as thread:
             ui._check_for_updates()
         thread.assert_called_once()
@@ -67,7 +68,8 @@ class UpdateDiscoveryTests(unittest.TestCase):
         response.__enter__.return_value.read.return_value = json.dumps(release('v9.0.0')).encode()
         def thread(*, target, daemon):
             return Mock(start=target)
-        with patch('app.urllib.request.urlopen', return_value=response) as opened, \
+        with patch('app.github_open', return_value=response) as opened, \
+                patch('app.load_update_token', return_value=''), \
                 patch('app.threading.Thread', side_effect=thread):
             ui._check_for_updates()
         self.assertEqual(opened.call_count, 1)
@@ -83,7 +85,8 @@ class UpdateDiscoveryTests(unittest.TestCase):
             response.__enter__.return_value.read.return_value = json.dumps(data).encode()
         def thread(*, target, daemon):
             return Mock(start=target)
-        with patch('app.urllib.request.urlopen', side_effect=responses) as opened, \
+        with patch('app.github_open', side_effect=responses) as opened, \
+                patch('app.load_update_token', return_value=''), \
                 patch('app.threading.Thread', side_effect=thread):
             ui._check_for_updates()
         self.assertEqual(opened.call_count, 2)
@@ -115,7 +118,8 @@ class BetaDiscoveryTests(unittest.TestCase):
         response.__enter__.return_value.read.return_value = json.dumps([
             release("v1.5.9"), release("v1.6.0-beta2", prerelease=True)
         ]).encode()
-        with patch("app.urllib.request.urlopen", return_value=response) as opened, \
+        with patch("app.github_open", return_value=response) as opened, \
+                patch("app.load_update_token", return_value=""), \
                 patch("app.threading.Thread", side_effect=lambda *, target, daemon: Mock(start=target)):
             ui._check_for_updates()
         self.assertTrue(opened.call_args.args[0].full_url.endswith("/releases?per_page=10"))
