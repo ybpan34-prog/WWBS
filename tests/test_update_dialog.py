@@ -61,6 +61,25 @@ class UpdateDiscoveryTests(unittest.TestCase):
         ui.root.after.call_args.args[1]()
         self.assertEqual(ui._show_available_update.call_args.args[0], 'v1.5.3')
 
+    def test_revoked_token_still_finds_release_and_warns(self):
+        from urllib.error import HTTPError
+        ui = app.App.__new__(app.App)
+        ui.root, ui.status, ui._log = Mock(), Mock(), Mock()
+        ui._show_available_update = Mock()
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps(release('v9.0.0')).encode()
+        errors = [HTTPError(app.UPDATE_API_URL, 401, "", {}, None), response]
+        with (patch('app.github_open', side_effect=errors) as opened,
+              patch('app.load_update_token', return_value='test-token-for-update-only'),
+              patch('app.threading.Thread', side_effect=lambda *, target, daemon: Mock(start=target))):
+            ui._check_for_updates()
+        for call in ui.root.after.call_args_list:
+            call.args[1]()
+        self.assertEqual(opened.call_count, 2)
+        self.assertFalse(opened.call_args.args[0].has_header('Authorization'))
+        ui._log.assert_called_once()
+        self.assertEqual(ui._show_available_update.call_args.args[0], 'v9.0.0')
+
     def test_latest_object_is_used_once_and_marked_fresh(self):
         ui = app.App.__new__(app.App)
         ui.root, ui.status = Mock(), Mock()

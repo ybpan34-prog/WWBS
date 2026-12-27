@@ -224,6 +224,8 @@ def convert_settings(name: str, raw):
             if key in data:
                 data[key] = ClientWindowController.normalize_input_binding(str(data[key]))
     elif name == 'theme-settings.json':
+        if 'theme' not in data and data.get('appearance_mode') in ('light', 'dark'):
+            data['theme'] = 'simple'
         if data.get('theme') not in {'simple', 'orange', 'daniya', 'aemeath', 'jingran', 'cartethyia', 'xiuan'}:
             raise ValueError('无法识别原版本的主题')
         data.update(explicit=True, source='theme-picker')
@@ -256,21 +258,29 @@ class ImportPlan:
     source: Installation
     payloads: dict[str, bytes]
     before: dict[str, bytes | None]
+    skipped_theme: bool = False
 
 
 def prepare_import(source: Installation, target: Path) -> ImportPlan:
     payloads, before = {}, {}
+    skipped_theme = False
     for name, path in source.files.items():
         if path.stat().st_size > MAX_SETTINGS_BYTES:
             raise ValueError(f'{SETTINGS[name]}文件过大，未修改当前设置')
-        raw = json.loads(path.read_text(encoding='utf-8'))
-        payloads[name] = json.dumps(convert_settings(name, raw), ensure_ascii=False,
-                                    indent=2, allow_nan=False).encode('utf-8')
+        try:
+            raw = json.loads(path.read_text(encoding='utf-8'))
+            payloads[name] = json.dumps(convert_settings(name, raw), ensure_ascii=False,
+                                        indent=2, allow_nan=False).encode('utf-8')
+        except ValueError:
+            if name != 'theme-settings.json':
+                raise
+            skipped_theme = True
+            continue
         destination = target/name
         before[name] = destination.read_bytes() if destination.exists() else None
     if not payloads:
         raise ValueError('没有找到可导入的设置')
-    return ImportPlan(source, payloads, before)
+    return ImportPlan(source, payloads, before, skipped_theme)
 
 
 def apply_import(plan: ImportPlan, target: Path) -> None:

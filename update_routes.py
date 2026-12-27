@@ -6,6 +6,7 @@ import time
 import urllib.request
 from urllib.parse import urlsplit
 
+from update_auth import open_update_request
 from update_auth import is_github_api_url, update_request_headers
 
 
@@ -74,7 +75,7 @@ class DownloadRoutes:
         check_download_url(url)
         headers = update_request_headers(url, self.token, dict(self.headers, Range='bytes=0-0'))
         request = urllib.request.Request(url, headers=headers)
-        with self.opener(request, timeout=8) as response:
+        with open_update_request(self.opener, request, timeout=8) as response:
             resolved = response.geturl()
             check_download_url(resolved)
             check_range(response, 0, 0, self.size)

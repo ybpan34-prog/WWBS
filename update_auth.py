@@ -90,6 +90,22 @@ def update_request_headers(url: str, token: object, headers: dict | None = None)
     return prepared
 
 
+def open_update_request(opener, request, *, timeout, on_invalid=None):
+    """Retry a rejected authenticated GitHub GET once without modifying the original."""
+    try:
+        return opener(request, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        if (exc.code != 401 or request.get_method() != "GET"
+                or not request.has_header("Authorization")
+                or not is_github_api_url(request.full_url)):
+            raise
+        exc.close()
+    if on_invalid:
+        on_invalid()
+    headers = {k: v for k, v in request.header_items() if k.lower() != "authorization"}
+    return opener(urllib.request.Request(request.full_url, headers=headers), timeout=timeout)
+
+
 def _utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
@@ -148,7 +164,7 @@ def token_expiry_text(expires_at: datetime | None, expiration_declared: bool = F
         return f"可用时长约 {_format_duration(remaining)}（有效期至 {_local_time(expires)}）"
     if expiration_declared:
         return "已声明有效期，但 GitHub 返回的过期时间无法识别"
-    return "未设置过期时间，长期有效"
+    return "GitHub 未返回有效期信息，请以账户设置为准"
 
 
 def load_update_auth(path: Path) -> StoredUpdateToken:
@@ -181,7 +197,10 @@ def load_update_auth(path: Path) -> StoredUpdateToken:
 
 
 def load_update_token(path: Path) -> str:
-    return load_update_auth(path).token
+    saved = load_update_auth(path)
+    if saved.expires_at is not None and saved.expires_at <= datetime.now(timezone.utc):
+        return ""
+    return saved.token
 
 
 def save_update_token(path: Path, value: object, *, expires_at: datetime | None = None,
@@ -240,7 +259,9 @@ def check_update_token(token: object, *, opener=None, now: datetime | None = Non
         if not isinstance(core, dict):
             raise ValueError("缺少 core 配额")
         limit, remaining = int(core.get("limit") or 0), int(core.get("remaining") or 0)
-        if limit <= 0:
+        if remaining <= 0:
+            return TokenCheckResult(False, error="GitHub API 剩余额度不足或未知，未保存。请在额度恢复后重试。")
+        if limit <= 0 or remaining > limit:
             raise ValueError("core 配额无效")
     except urllib.error.HTTPError as exc:
         if exc.code == 401:

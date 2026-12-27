@@ -16,6 +16,7 @@ import uuid
 from urllib.parse import quote, urlsplit
 
 from local_settings import SETTINGS
+from update_auth import open_update_request
 from update_auth import update_error_text, update_request_headers
 from update_transfer import download_ranges
 from update_routes import check_download_url, fresh_url, github_open, release_api_url
@@ -43,7 +44,7 @@ def refresh_release_asset(asset, tag, *, opener=github_open, cancelled=lambda: F
                                                 'Accept':'application/vnd.github+json'})
     request=urllib.request.Request(url,headers=headers)
     try:
-        with opener(request,timeout=8) as response:
+        with open_update_request(opener, request, timeout=8) as response:
             raw=response.read(2*1024*1024+1)
         if len(raw)>2*1024*1024:
             raise ValueError('版本信息过大')
@@ -112,7 +113,7 @@ def download_asset(asset: dict, destination: Path, *, version: str, progress=lam
             headers['Range']=f'bytes={offset}-'
         request = urllib.request.Request(url, headers=headers)
         try:
-            with opener(request, timeout=30) as response:
+            with open_update_request(opener, request, timeout=30) as response:
                 response_status=getattr(response,'status',200)
                 if response_status==206:
                     content_range=response.headers.get('Content-Range','')

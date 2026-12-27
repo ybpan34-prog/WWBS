@@ -13,6 +13,7 @@ import urllib.request
 from update_routes import (
     DownloadRoutes, RangesUnavailable, check_download_url, check_range, fresh_url, release_api_url,
 )
+from update_auth import open_update_request
 from update_auth import update_request_headers
 
 
@@ -118,7 +119,7 @@ def _download(asset, destination, size, checksum, folder, version,
                                                  dict(base_headers, Range=f'bytes={start+offset}-{chunk_end}'))
                 request = urllib.request.Request(selected, headers=headers)
                 try:
-                    with opener(request, timeout=8) as response:
+                    with open_update_request(opener, request, timeout=8) as response:
                         check_download_url(response.geturl())
                         check_range(response, start+offset, chunk_end, size)
                         connected, received = time.monotonic(), 0

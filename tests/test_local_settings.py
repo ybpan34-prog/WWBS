@@ -68,6 +68,22 @@ class LocalSettingsTests(unittest.TestCase):
             self.assertEqual(result.root,old.resolve())
             self.assertIsNone(settings.discover_latest(parent/'current','1.5.4',[parent],cancelled=lambda:True))
 
+    def test_legacy_theme_preserves_appearance(self):
+        for mode in ("light", "dark"):
+            result = settings.convert_settings("theme-settings.json", {"appearance_mode": mode})
+            self.assertEqual((result["theme"], result["appearance_mode"]), ("simple", mode))
+
+    def test_bad_theme_does_not_block_other_settings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            old = self.installation(root, "old", "1.6.9", {
+                "theme-settings.json": {"theme": "unknown"},
+                "pet-display-settings.json": {"percent": "85%", "visible": False}})
+            source = settings.Installation(old, "1.6.9", settings.settings_files(old))
+            plan = settings.prepare_import(source, root)
+            self.assertTrue(plan.skipped_theme)
+            self.assertEqual(set(plan.payloads), {"pet-display-settings.json"})
+
     def test_recycle_bin_and_system_dirs_are_never_settings_sources(self):
         with tempfile.TemporaryDirectory() as directory:
             parent = Path(directory)

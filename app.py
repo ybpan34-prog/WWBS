@@ -42,6 +42,7 @@ from chat_history import ChatHistory
 from update_manager import (create_update_work, download_asset, refresh_release_asset, prepare_update, install_script,
                             signal_update_ready)
 from update_routes import github_open
+from update_auth import open_update_request
 from update_auth import (StoredUpdateToken, TokenCheckResult, check_update_token, load_update_auth,
                          load_update_token, mask_update_token, normalize_update_token, save_update_token,
                          token_expiry_text, update_error_text, update_request_headers)
@@ -5430,8 +5431,6 @@ class App:
         scan_status.pack(fill=X, pady=(8, 0))
         scan_status.bind('<Configure>', lambda event: scan_status.configure(wraplength=max(180, event.width-4)))
 
-        self._build_update_token_settings()
-
         daily_box = self._card_body(self.settings_tab)
         daily_box.pack(fill=X, pady=(0, 14))
         Label(daily_box, text='日常光球搜索', font=(FONT_FAMILY, 11, 'bold'), bg=COLORS['panel_alt']).pack(anchor='w')
@@ -5534,6 +5533,7 @@ class App:
               bg=COLORS["panel_alt"]).pack(anchor="w", fill=X, pady=(6, 10))
         self._ui_button(display_box, text="检查 HDR 与识别环境", command=self._diagnose_runtime).pack(anchor="w")
 
+        self._build_update_token_settings()
         self._update_mode_label()
         self._bind_mousewheel_tree(self.settings_tab, self.settings_scroll_canvas)
 
@@ -5551,14 +5551,24 @@ class App:
         return f"已保存 Token（{masked}）：{expiry}。"
 
     def _build_update_token_settings(self) -> None:
-        box = self._card_body(self.settings_tab)
-        box.pack(fill=X, pady=(0, 14))
-        Label(box, text="GitHub Token（可选）", font=(FONT_FAMILY, 11, "bold"),
-              bg=COLORS["panel_alt"]).pack(anchor="w")
+        card = self._card_body(self.settings_tab)
+        card.pack(fill=X, pady=(0, 14))
+        box = Frame(card, bg=COLORS["panel_alt"])
+
+        def toggle():
+            if box.winfo_manager():
+                box.pack_forget()
+                button.configure(text="▶ 高级更新设置（可选）")
+            else:
+                box.pack(fill=X, pady=(6, 0))
+                button.configure(text="▼ 高级更新设置（可选）")
+
+        button = self._ui_button(card, text="▶ 高级更新设置（可选）", command=toggle)
+        button.pack(anchor="w")
         hint = Label(
             box,
-            text="GitHub API 匿名访问有速率限制；不填写时仍使用匿名配额（每个出口 IP 每小时 60 次）。\n"
-                 "填写并验证自己的 GitHub Token 后使用独立配额（通常每小时 5000 次），"
+            text="仅在检查更新遇到 GitHub API 限流时使用，普通用户无需填写。\n"
+                 "填写并验证自己的 GitHub Token 后使用账户配额（通常每小时 5000 次），"
                  "更新检查与下载仍由 GitHub 提供。\n"
                  "建议使用只读 Token，无需授予其他权限。",
             bg=COLORS["panel_alt"], fg=COLORS["muted"], justify=LEFT, anchor="w",
@@ -6892,6 +6902,17 @@ class App:
 
         def work() -> None:
             token = load_update_token(UPDATE_AUTH_CONFIG)
+
+            def invalid_token():
+                nonlocal token
+                token = ""
+                def notify():
+                    message = "GitHub Token 已失效，已切换为匿名检查。请在设置中更新或清除 Token。"
+                    self._log(message)
+                    if hasattr(self, "github_update_status"):
+                        self.github_update_status.set(message)
+                self.root.after(0, notify)
+
             try:
                 release_list = UPDATE_API_URL.replace('/latest', '?per_page=10')
                 urls = (release_list, UPDATE_API_URL) if self._version_tuple(APP_VERSION)[3] < 3 else (UPDATE_API_URL, release_list)
@@ -6900,7 +6921,7 @@ class App:
                         headers = update_request_headers(url, token, {
                             "User-Agent": f"wwbs/{APP_VERSION}", 'Cache-Control': 'no-cache'})
                         request = urllib.request.Request(url, headers=headers)
-                        with github_open(request, timeout=8) as response:
+                        with open_update_request(github_open, request, timeout=8, on_invalid=invalid_token) as response:
                             raw = response.read(2*1024*1024+1)
                         if len(raw) > 2*1024*1024:
                             raise ValueError('版本信息过大')
@@ -7325,6 +7346,8 @@ class App:
             self.status.set('检测已完成；请停止任务后重新检测')
             return
         items = describe_import(plan)
+        if plan.skipped_theme:
+            items += '\n原主题配置无效，已跳过，保留当前主题。'
         changes = changed_settings(plan)
         missing = [label for name, label in (('theme-settings.json', '主题'), ('combat-settings.json', '键位'), ('combat-presets.json', '轴与预设')) if name not in plan.payloads]
         items += f'\n\n实际将改变 {len(changes)} 项设置。'
