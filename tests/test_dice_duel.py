@@ -1,6 +1,5 @@
 """Unit tests for 「方块对决·命运博弈」 solver, vision, and progress-adaptive routing."""
 import unittest
-from pathlib import Path
 from PIL import Image
 
 from tasks.combat_4c_entrance import EntranceFrame

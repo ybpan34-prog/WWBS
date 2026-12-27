@@ -287,7 +287,8 @@ class BetaUiTests(unittest.TestCase):
                 self.assertIsNotNone(weekly_card)
                 self.assertEqual(len(instance._start_action_cards), 9)
                 self.assertIn("launch_game", instance._quick_task_commands)
-                self.assertIn('wuwu_post', instance._start_action_cards)
+                self.assertNotIn('wuwu_post', instance._start_action_cards)
+                self.assertIn('dice_duel', instance._start_action_cards)
                 self.assertNotIn("周常拿满星声", instance._task_hotkey_choices)
                 self.assertNotIn('lahai_blocks', instance._start_action_cards)
                 self.assertNotIn('lahai_blocks', instance._quick_task_commands)
@@ -330,15 +331,16 @@ class BetaUiTests(unittest.TestCase):
                         if isinstance(entry,tk.Entry)]
                 self.assertEqual(len(inputs),1)
                 self.assertEqual(inputs[0].get(),'30')
-                self.assertEqual(instance._start_action_order[0], "weekly_rewards")
+                self.assertEqual(instance._start_action_order[:3], ["launch_game", "dice_duel", "weekly_rewards"])
                 daily_card = instance._start_action_cards["daily"]
                 self.assertTrue(any(getattr(child, "_is_rounded_picker", False)
                                     for row in daily_card.winfo_children() for child in row.winfo_children()))
                 self.assertEqual(
                     instance._normalize_start_action_order(["daily", "daily", "unknown", "lahai_blocks"]),
-                    ["daily", "weekly_rewards", "combat_4c_custom", "boss_challenge", "forgery", "tower",
-                     "second_solaris", "wuwu_post", "launch_game"],
+                    ["launch_game", "dice_duel", "daily", "weekly_rewards", "combat_4c_custom", "boss_challenge", "forgery", "tower",
+                     "second_solaris"],
                 )
+                instance._start_action_order = instance._start_action_order[2:] + instance._start_action_order[:2]
                 second = instance._start_action_cards["daily"]
                 third = instance._start_action_cards["combat_4c_custom"]
                 with patch.object(instance, "_repack_start_action_cards"), \

@@ -918,7 +918,6 @@ class DiceDuelSession:
         go_btn_streak = 0
         need_next_opponent = False
         skip_opponent_index = 0
-        picked_alt_opponent = False
         self._different_layer_detected = False
         equip_checked = False
         recheck_equip_after_loss = True
@@ -969,7 +968,6 @@ class DiceDuelSession:
                         # After winning, switch to the next opponent once post-match rewards/dialogue finish.
                         need_next_opponent = True
                         skip_opponent_index = 0
-                        picked_alt_opponent = False
                         # Winning may unlock new dice/badges -> allow re-checking equipment before next match.
                         equip_checked = False
                         recheck_equip_after_loss = False
@@ -1390,7 +1388,6 @@ class DiceDuelSession:
                                     self._tap(target[0], target[1], wait=1.0)
                                     fast_traveled_at = None
                                     need_next_opponent = False
-                                    picked_alt_opponent = False
                                     last_action_at = time.monotonic()
                                     continue
                                 else:
@@ -1400,11 +1397,9 @@ class DiceDuelSession:
                                     fast_traveled_at = time.monotonic()
                                     flight_attempts = 0
                                     need_next_opponent = False
-                                    picked_alt_opponent = False
                                 elif label == "前往对手位置":
                                     fast_traveled_at = None
                                     need_next_opponent = False
-                                    picked_alt_opponent = False
                                 else:
                                     fast_traveled_at = None
                                 last_action_at = time.monotonic()
