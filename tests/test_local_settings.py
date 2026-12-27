@@ -68,6 +68,18 @@ class LocalSettingsTests(unittest.TestCase):
             self.assertEqual(result.root,old.resolve())
             self.assertIsNone(settings.discover_latest(parent/'current','1.5.4',[parent],cancelled=lambda:True))
 
+    def test_recycle_bin_and_system_dirs_are_never_settings_sources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            current = self.installation(parent, 'current', '1.6.9',
+                                        {'theme-settings.json': {'theme': 'simple'}})
+            deleted = self.installation(parent/'$RECYCLE.BIN'/'S-1-5-21-1', '$RDQ52RI', '1.6.9',
+                                        {'theme-settings.json': {'appearance_mode': 'light'}})
+            self.installation(parent/'System Volume Information', 'old', '1.6.9',
+                              {'theme-settings.json': {'theme': 'simple'}})
+            self.assertIsNone(settings.discover_latest(current, '1.6.9', [parent]))
+            self.assertTrue(settings.excluded_settings_source(deleted, current))
+
     def test_fresh_newer_zip_does_not_hide_real_older_user_settings(self):
         with tempfile.TemporaryDirectory() as directory:
             parent = Path(directory)

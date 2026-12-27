@@ -139,7 +139,8 @@ def excluded_settings_source(source: Path, current: Path) -> bool:
         if source.exists() and current.exists() and source.samefile(current):
             return True
         parts = [part.casefold() for part in source.parts]
-        return any(part in {'_release-work', 'node_modules', '.git', '__pycache__', 'build', 'tests'}
+        return any(part in {'_release-work', 'node_modules', '.git', '__pycache__', 'build', 'tests',
+                            '$recycle.bin', '$recycler', 'recycler', 'system volume information'}
                    or part.endswith('-smoke') or '-smoke-' in part
                    or part.startswith('.wwbs-update-') for part in parts)
     except OSError:
