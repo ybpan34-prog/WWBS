@@ -141,29 +141,40 @@ def _summary_label(name, width, height):
 
 def _summary_skip(frame, visual):
     width, height = frame.image.size
-    right = frame.find('跳过剧情', region=(.54,.59,.84,.83))
-    if right and (frame.find('剧情梗概', region=(.3,.14,.7,.43))
-                  or frame.find('继续观看', region=(.16,.59,.46,.83))):
+    has_title = frame.find('剧情梗概', region=(.25, .12, .75, .48)) is not None
+    has_continue = frame.find('继续观看', region=(.12, .54, .50, .86)) is not None
+    right = frame.find('跳过剧情', region=(.50, .54, .88, .86))
+    if right is None and has_title and has_continue:
+        right = frame.find('跳过', region=(.50, .54, .88, .86))
+    if right and (has_title or has_continue):
         return right.center
 
-    # Windows OCR may be unavailable. Require both labels on the same row.
+    # Windows OCR may be unavailable. Require both labels on the same row (supports legacy + 4.0 white pill UI).
     scale = min(width/1920, height/1080)
     if scale < .3 or not visual:
         return None
     w, h = round(136*scale), round(40*scale)
-    top = round(.62*height)
-    points = []
-    for name, offset in (('skip', 340), ('continue', -345)):
-        x = round(width/2 + offset*scale)
-        left = x - round(150*scale)
-        area = frame.image.crop((left, top, x+round(150*scale), round(.80*height)))
-        match = _match_single_scale_gray(np.asarray(area.convert('L'), dtype=np.float64),
-                                           _summary_label(name, w, h))
-        if match.score < .78:
-            return None
-        points.append((left+match.center[0], top+match.center[1]))
-    if abs(points[0][1]-points[1][1]) <= .015*height:
-        return points[0]
+    top = round(.56*height)
+    bottom = round(.82*height)
+    for pair in ((('skip', 340), ('continue', -345)), (('skip_v4', 255), ('continue_v4', -259))):
+        points = []
+        matched = True
+        for name, offset in pair:
+            if not (APP_DIR/f'templates/daily/story_summary_{name}.png').exists():
+                matched = False
+                break
+            x = round(width/2 + offset*scale)
+            left = max(0, x - round(160*scale))
+            right_x = min(width, x + round(160*scale))
+            area = frame.image.crop((left, top, right_x, bottom))
+            match = _match_single_scale_gray(np.asarray(area.convert('L'), dtype=np.float64),
+                                               _summary_label(name, w, h))
+            if match.score < .78:
+                matched = False
+                break
+            points.append((left+match.center[0], top+match.center[1]))
+        if matched and len(points) == 2 and abs(points[0][1]-points[1][1]) <= .018*height:
+            return points[0]
     return None
 
 

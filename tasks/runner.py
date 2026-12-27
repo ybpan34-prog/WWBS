@@ -270,8 +270,10 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
                     self.log(f"    第二索拉运行出错：{exc}。将从当前画面自动重跑，按停止快捷键可取消。")
                     self.stop_event.wait(0.5)
         elif step.action == "wuwu_post":
-            from tasks.wuwu_post import run_wuwu_post
-            run_wuwu_post(self)
+            self.log("    「呜呜企划-整备」活动已结束，该入口已停用，跳过执行。")
+        elif step.action == "dice_duel":
+            from tasks.dice_duel import run_dice_duel
+            run_dice_duel(self, gadget_key=(step.text or "T"))
         elif step.action == "swipe":
             if self.dry_run:
                 self.log("    干运行：跳过滑动。")

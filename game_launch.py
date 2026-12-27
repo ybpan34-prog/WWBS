@@ -127,10 +127,13 @@ def decide(rows, channel=None, reward=False, selected=False):
     monthly = bool(re.search('月相观测卡|月相观测凭证|月相观测补给', text))
     if re.search('续费|购买|充值|支付|到期|商城|订购|立即续', text):
         return '关闭提示', find('取消|稍后再说|暂不续费|关闭') if monthly else None
-    # Windows OCR sometimes reads 月 as 角 on the animated daily card.
+    # Windows OCR sometimes reads 月 as 角 or drops characters on the animated daily card.
     daily_card = find('点击领取今日[月角]相观测卡奖励[《、。]?')
-    if daily_card and (monthly or re.search(r'剩余[0-9]{1,3}天', text)):
+    has_days_left = bool(re.search(r'剩余\s*[0-9]{1,3}\s*天', text))
+    if daily_card and (monthly or has_days_left):
         return '领取月卡', daily_card
+    if has_days_left and (monthly or re.search(r'点击领取|观测卡|今日.{0,6}奖励|点击任意|点击屏幕', text)):
+        return '领取月卡', daily_card or find('点击领取|领取奖励|点击任意.*|点击屏幕.*')
     if monthly:
         return '领取月卡', find('点击领取|领取|领取奖励|点击任意(区域|位置|处)领取|点击空白处继续|点击任意位置继续|点击任意处继续')
     if reward and ('获得' in text or '星声' in text):
@@ -234,9 +237,11 @@ def login_screen(frame):
 def inspect_frame(frame, ocr, stop, channel, reward, selected):
     rows = list(lines(ocr.recognize(frame, cancelled=stop.is_set)))
     result = decide(rows, channel, reward, selected)
-    if not channel and result[0] == '领取月卡' and result[1]:
+    if not channel and result[0] == '领取月卡':
         with Image.open(frame) as image:
             w, h = image.size
+        if not result[1]:
+            return '领取月卡', (round(w * .5), round(h * .889))
         x, y = result[1]
         if abs(x-w*.5) < w*.035 and abs(y-h*.889) < h*.018:
             # The animated light can move the OCR bounding box several pixels.
@@ -445,10 +450,14 @@ def prepare(controller, config, stop, log, standalone):
                         ready += 1
                         has_slot = (callable(getattr(type(controller), 'active_character_slot', None))
                                     and controller.active_character_slot(frame) is not None)
-                        if ready >= (2 if has_slot or not (channel or last) else 4):
+                        # After a fresh launcher start (e.g. WeGame), wait 4 checks (~3.0s) in overworld so
+                        # delayed daily monthly-card popups appear and get claimed before daily tasks begin.
+                        fresh_start = bool(channel or last)
+                        need_ready = 4 if fresh_start else (2 if has_slot else 4)
+                        if ready >= need_ready:
                             log('已确认大世界，启动流程结束。')
                             return
-                        stop.wait(.18 if has_slot else .65)
+                        stop.wait(.75 if fresh_start else (.18 if has_slot else .65))
                         continue
                     ready = 0
                     if status != action and not (action == '选择鸣潮' and selections >= 3):
@@ -466,6 +475,8 @@ def prepare(controller, config, stop, log, standalone):
                             continue
                         last = None
                     if action == '点击连接' and last == action and connections < 3 and time.monotonic() >= reconnect_at:
+                        last = None
+                    if action in ('领取月卡', '关闭奖励') and last == action and time.monotonic() >= reconnect_at:
                         last = None
                     if point and action != last and not stop.is_set() and client.is_foreground():
                         with Image.open(frame) as im:
@@ -493,6 +504,8 @@ def prepare(controller, config, stop, log, standalone):
                             if action == '点击连接':
                                 connections += 1
                                 reconnect_at = time.monotonic()+8
+                            elif action in ('领取月卡', '关闭奖励'):
+                                reconnect_at = time.monotonic()+2.8
                             authorized |= action == '允许 WeGame 使用微信昵称和头像'
                             login_clicked |= action == "微信快捷登录"
                             if action == '选择鸣潮':

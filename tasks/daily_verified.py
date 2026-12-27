@@ -36,13 +36,7 @@ class VerifiedDailyNavigation(Daily154Navigation):
                 self._ocr.close()
         if self.dry_run or self.stop_event.is_set() or self.weekly_rewards_pending:
             return
-        from tasks.wuwu_post import run_wuwu_post
-        self.log("    日常收尾，前往「呜呜企划·整备」核销邮币。")
-        try:
-            run_wuwu_post(self._runner, from_terminal=True)
-        except (OSError, RuntimeError) as error:
-            if not self.stop_event.is_set():
-                self.log(f"    日常已完成，呜呜邮币核销未完成：{error}")
+        # 呜呜企划-整备活动已结束，日常收尾不再尝试核销邮币。
 
     def _collect_daily_reward(self, cycle_index):
         return self._runner._collect_daily_reward_in_stages(cycle_index)

@@ -117,8 +117,8 @@ DEFAULT_CONFIG = USER_SETTINGS_DIR / "weekly_tasks.json"
 TEMPLATES_DIR = APP_DIR / "templates"
 DEFAULT_GROUP_KEY = "default"
 APP_ICON = APP_DIR / "wwbs.ico"
-APP_VERSION = "1.7.0"
-APP_BUILD = 4
+APP_VERSION = "1.7.1"
+APP_BUILD = 5
 FREE_NOTICE = "B站作者：屑饼干吃腻了，本工具完全免费，请勿付费购买，谨防诈骗"
 COMBAT_PRESETS_CONFIG = (Path(sys.executable).resolve().parent
                          if getattr(sys, "frozen", False) else APP_DIR) / "combat-presets.json"
@@ -214,6 +214,11 @@ UPDATE_NOTICE = """v1.3.5 更新内容
 2. 请将游戏窗口调整为 1920*1080p 或等比例缩放。
 3. 请先完成周本的新手教程，并将速度调整至 MAX。"""
 UPDATE_HISTORY = [
+    ('v1.7.1', (APP_DIR / 'release-notes-v1.7.1.md').read_text(encoding='utf-8').strip()),
+    ('v1.7.1-beta5', (APP_DIR / 'release-notes-v1.7.1-beta5.md').read_text(encoding='utf-8').strip()),
+    ('v1.7.1-beta4', (APP_DIR / 'release-notes-v1.7.1-beta4.md').read_text(encoding='utf-8').strip()),
+    ('v1.7.1-beta2', (APP_DIR / 'release-notes-v1.7.1-beta2.md').read_text(encoding='utf-8').strip()),
+    ('v1.7.1-beta1', (APP_DIR / 'release-notes-v1.7.1-beta1.md').read_text(encoding='utf-8').strip()),
     ('v1.7.0', (APP_DIR / 'release-notes-v1.7.0.md').read_text(encoding='utf-8').strip()),
     ('v1.6.9', (APP_DIR / 'release-notes-v1.6.9.md').read_text(encoding='utf-8').strip()),
     ('v1.6.8', (APP_DIR / 'release-notes-v1.6.8.md').read_text(encoding='utf-8').strip()),
@@ -1178,6 +1183,10 @@ class App:
         self.skip_4c_absorb = BooleanVar(value=self._read_ui_preferences().get("skip_4c_absorb") is True)
         self.auto_4c_revive = BooleanVar(value=self._read_ui_preferences().get("auto_4c_revive") is True)
         self.forgery_target = StringVar(value=FORGERY_ZONES[0])
+        saved_gadget = str(self._read_ui_preferences().get("dice_duel_gadget_key", "T") or "T").strip()
+        if saved_gadget not in ("T", "E", "G", "Z", "X", "禁用"):
+            saved_gadget = "T"
+        self.dice_duel_gadget_key = StringVar(value=saved_gadget)
         self.forgery_count = StringVar(value="1")
         self.pet_size = StringVar(value=f"{self._load_pet_size_percent()}%")
         self.pet_visible = self._load_pet_visible()
@@ -2870,14 +2879,18 @@ class App:
 
     @staticmethod
     def _normalize_start_action_order(saved) -> list[str]:
-        defaults = ["weekly_rewards", "daily", "combat_4c_custom", "boss_challenge", "forgery", "tower",
-                    "second_solaris", "wuwu_post", "launch_game"]
+        defaults = ["launch_game", "dice_duel", "weekly_rewards", "daily", "combat_4c_custom",
+                    "boss_challenge", "forgery", "tower", "second_solaris"]
         if not isinstance(saved, list):
             return defaults
         ordered = []
         for key in saved:
             if key in defaults and key not in ordered:
                 ordered.append(key)
+        # First upgrade introducing dice_duel: promote launch_game and dice_duel to the top by default.
+        if "dice_duel" not in ordered:
+            rest = [key for key in ordered if key not in ("launch_game", "dice_duel")]
+            ordered = ["launch_game", "dice_duel"] + rest
         return ordered + [key for key in defaults if key not in ordered]
 
     def _load_start_action_order(self) -> list[str]:
@@ -2934,6 +2947,13 @@ class App:
             self._save_ui_preferences(skip_4c_absorb=self.skip_4c_absorb.get())
         except OSError as exc:
             self._log(f"保存「不吸收声骸」设置失败：{exc}")
+
+    def _save_dice_duel_gadget_key(self, *_args) -> None:
+        try:
+            key = (self.dice_duel_gadget_key.get() or "T").strip()
+            self._save_ui_preferences(dice_duel_gadget_key=key)
+        except OSError as exc:
+            self._log(f"保存「隧铠」键位设置失败：{exc}")
 
     def _save_4c_revive_preference(self) -> None:
         try:
@@ -3616,9 +3636,11 @@ class App:
             "从学院活动页或已有存档继续，推进学年并领取常驻和限时奖励", self._start_second_solaris, "",
             warning_text="由于流程过长，很多情况只能半自动（请见谅!!）",
         )
+        # 呜呜企划-整备活动已结束，入口暂关闭停用。
         self._make_start_action_card(
-            action_list, "wuwu_post", "呜呜企划-整备", "从活动转盘页启动，自动核销已有邮币",
-            self._start_wuwu_post, "wuwu_post",
+            action_list, "dice_duel", "方块对决·命运博弈", "按当前进度自适应寻敌、隧铠飞行、换装与骰子对局",
+            self._start_dice_duel, "dice_duel",
+            controls=(("隧铠", self.dice_duel_gadget_key, ("T", "E", "G", "Z", "X", "禁用"), self._save_dice_duel_gadget_key),),
         )
         self._repack_start_action_cards()
         Label(left, text="提示：将鼠标放在无音区或键位上滚动滚轮，可快速切换选项。",
@@ -3765,6 +3787,16 @@ class App:
                                 '在鸣潮的推荐活动中打开「呜呜企划·整备」转盘页。'
                                 '启动后逐枚核销已有邮币，余额为 0 时停止。',
                                 parent=self.root)
+            return
+        if notice_key == 'dice_duel':
+            messagebox.showinfo(
+                '方块对决·命运博弈',
+                '使用说明：\n\n'
+                '1. 可在卡片上设置「隧铠键位」（其他玩家默认 T，你的改键可选 E；选「禁用」则关闭自动飞行）。\n'
+                '2. 启动后 WWBS 会按当前进度自动接管：支持寻敌传送后启动隧铠按标志飞往目标 NPC、自动选「挑战」、按 ESC 跳过对话、战前自动换装高阶方块、以最优期望值策略完成投掷/选骰/重投/连击/结算并领奖。\n'
+                '3. 若遇到复杂室内地形或障碍未能自动飞抵，会弹窗提醒手动走近 NPC 后再次启动。',
+                parent=self.root,
+            )
             return
         if notice_key == 'boss_challenge':
             messagebox.showinfo('战歌重奏自动刷取',
@@ -7838,14 +7870,35 @@ class App:
             self._start_worker([task])
 
     def _start_wuwu_post(self) -> None:
+        messagebox.showinfo("活动已结束", "「呜呜企划-整备」活动已结束，该功能入口已停用。", parent=self.root)
+
+    def _start_dice_duel(self) -> None:
         if self.target_mode.get() != "client":
-            messagebox.showerror("模式不支持", "呜呜企划需要 PC 客户端。", parent=self.root)
+            messagebox.showerror("模式不支持", "方块对决·命运博弈需要 PC 客户端。", parent=self.root)
             return
-        task = WeeklyTask(name="呜呜企划-整备",
-                          steps=[Step(action="wuwu_post", label="核销全部可用呜呜邮币")])
+        gadget_key = (self.dice_duel_gadget_key.get() or "T").strip()
+        if not getattr(self, "_dice_duel_notice_shown", False):
+            flight_tip = (
+                f"当前已开启「隧铠」自动寻路飞行（键位：{gadget_key}，可在卡片下拉框改为 T/E 或禁用）。"
+                if gadget_key != "禁用"
+                else "当前已禁用隧铠自动飞行，传送后需手动走到 NPC 面前。"
+            )
+            proceed = messagebox.askokcancel(
+                "方块对决·命运博弈",
+                f"{flight_tip}\n\n"
+                "启动后 WWBS 会根据当前进度自动寻敌、跳过对话、自动换装高阶方块并最优策略打完对局。\n\n"
+                "点击「确定」立即开始。",
+                parent=self.root,
+            )
+            if not proceed:
+                return
+            self._dice_duel_notice_shown = True
+        task = WeeklyTask(name="方块对决·命运博弈",
+                          steps=[Step(action="dice_duel", label="自适应推进方块对决·命运博弈", text=gadget_key)])
         self.max_cycles = None
         self.dry_run.set(False)
-        self._start_worker([task])
+        if self._ensure_admin_for_real_run():
+            self._start_worker([task])
 
     def _start_forgery(self) -> None:
         target = self.forgery_target.get().strip()
@@ -8191,7 +8244,17 @@ class App:
             if weekly is not None and not self._manual_stop_requested:
                 self._last_weekly_template = getattr(weekly, '_failed_template', None)
                 self._preserve_failure_preview(locals().get('controller'))
-            finish_feedback = lambda message=text: self._pet_feedback('review', message, 12000)
+            is_dice_duel = any(
+                any(step.action == "dice_duel" for step in task.steps)
+                for task in getattr(self, "_last_started_tasks", [])
+            )
+            if is_dice_duel and not self._manual_stop_requested:
+                finish_feedback = lambda message=text: (
+                    self._pet_feedback('review', message, 12000),
+                    messagebox.showinfo("方块对决·命运博弈", message, parent=self.root),
+                )
+            else:
+                finish_feedback = lambda message=text: self._pet_feedback('review', message, 12000)
         except Exception as exc:
             if self._manual_stop_requested and self.stop_event.is_set():
                 self._log('任务已手动停止，后台操作已退出。')
@@ -8225,7 +8288,7 @@ class App:
     def _handle_successful_task_completion(self) -> None:
         self._pet_feedback("review", self._event_line("task_complete"))
         if any(any(step.action in {"tower_challenge", "forgery_challenge", "story_skip",
-                                   "second_solaris", "wuwu_post"} for step in task.steps)
+                                   "second_solaris", "wuwu_post", "dice_duel"} for step in task.steps)
                for task in getattr(self, "_last_started_tasks", [])):
             self._log("本次任务已停止输入，保持当前／结算界面，不再操作，也不自动关机。")
             return

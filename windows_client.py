@@ -363,11 +363,15 @@ class ClientWindowController:
             "MOUSE5": "XBUTTON2",
             "空格": "SPACE",
             "空格键": "SPACE",
+            "CTRL": "CTRL",
+            "CONTROL": "CTRL",
+            "LCTRL": "CTRL",
+            "LCONTROL": "CTRL",
             "ESC键": "ESC",
             "ESCAPE": "ESC",
         }
         normalized = aliases.get(normalized, normalized)
-        if normalized in {"XBUTTON1", "XBUTTON2", "SPACE", "ESC", "F2"}:
+        if normalized in {"XBUTTON1", "XBUTTON2", "SPACE", "CTRL", "ESC", "F1", "F2"}:
             return normalized
         if len(normalized) == 1 and normalized.isascii() and normalized.isalnum():
             return normalized
@@ -378,10 +382,14 @@ class ClientWindowController:
         normalized = cls.normalize_input_binding(key)
         if normalized == "SPACE":
             return 0x20
+        if normalized == "CTRL":
+            return 0xA2
         if normalized == "ESC":
             return 0x1B
         if normalized in {"XBUTTON1", "XBUTTON2"}:
             raise ValueError("鼠标侧键不能作为键盘事件发送。")
+        if normalized == "F1":
+            return 0x70
         if normalized == "F2":
             return 0x71
         if len(normalized) != 1 or not normalized.isascii() or not normalized.isalnum():
