@@ -21,6 +21,7 @@ TEMPLATES_DIR = APP_DIR/'templates'
 WEEKLY_TEMPLATE_THRESHOLD = 0.5
 
 DAILY_ZONE_TEMPLATES = {
+    "无法地带无音区": "zone_wufa_didai.png",
     "沉心域无音区": "zone_chenxin_yu.png",
     "烬心域无音区": "zone_jinxin_yu.png",
     "方擎西峰无音区": "zone_fangqing_xifeng.png",
@@ -46,7 +47,11 @@ DAILY_ZONE_TEMPLATES = {
 
 DAILY_ZONE_NAMES = tuple(DAILY_ZONE_TEMPLATES)
 
-DAILY_ZONE_BUTTON_Y_OFFSETS = {"zone_chenxin_yu.png": 37, "zone_jinxin_yu.png": 37}
+DAILY_ZONE_BUTTON_Y_OFFSETS = {
+    "zone_wufa_didai.png": 37,
+    "zone_chenxin_yu.png": 37,
+    "zone_jinxin_yu.png": 37,
+}
 
 
 class Daily154Navigation:
@@ -539,6 +544,11 @@ class Daily154Navigation:
     ) -> None:
         """Open the terminal from the overworld before entering a daily page."""
         self._wait_for_overworld_hud(minimum_wait=1.2 if require_transition else 0.0)
+        if label == "索拉指南":
+            self.log("    大世界按 F2 直接打开索拉指南。")
+            self.controller.press_key("F2", 70)
+            self._sleep_interruptible(0.45)
+            return
         self.log(f"    大世界按 Esc 打开终端，进入{label}。")
         self.controller.press_key("ESC", 70)
         self._sleep_interruptible(0.35)

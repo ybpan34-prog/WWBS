@@ -105,6 +105,8 @@ class VerifiedDailyNavigation(Daily154Navigation):
         radio_exit_attempts = 0
         initial_action_taken = False
         initial_escape = False
+        f2_tried = False
+        esc_fallback_tried = False
         point = confirmation = None
         radio_open = False
 
@@ -131,7 +133,7 @@ class VerifiedDailyNavigation(Daily154Navigation):
             return self._panel(path, label)
 
         def action(path):
-            nonlocal radio_exit_attempts, initial_action_taken, initial_escape
+            nonlocal radio_exit_attempts, initial_action_taken, initial_escape, f2_tried, esc_fallback_tried
             initial_escape = False
             if point is not None:
                 initial_action_taken = True
@@ -139,8 +141,13 @@ class VerifiedDailyNavigation(Daily154Navigation):
             if open_terminal_directly and not initial_action_taken and not self.stop_event.is_set():
                 initial_action_taken = True
                 initial_escape = True
+                if label == '索拉指南':
+                    f2_tried = True
+                    self.controller.press_key('F2', 70)
+                    self.log('    开场按 F2 直接打开索拉指南。')
+                    return True
                 self.controller.press_key('ESC', 70)
-                self.log('    开场按 Esc 打开终端，继续定位索拉指南。')
+                self.log(f'    开场按 Esc 打开终端，继续定位{label}。')
                 return True
             if confirmation is not None:
                 return self._tap(confirmation.center)
@@ -153,14 +160,25 @@ class VerifiedDailyNavigation(Daily154Navigation):
                     self.controller.press_key('ESC', 70)
                     return True
                 return False
+            if (label == '索拉指南' and open_terminal_directly and f2_tried
+                    and not esc_fallback_tried and not self.stop_event.is_set()):
+                esc_fallback_tried = True
+                self.controller.press_key('ESC', 70)
+                self.log('    F2 未打开索拉指南，改按 Esc 打开终端继续定位。')
+                return True
             if not open_terminal_directly and self._world(path) and not self.stop_event.is_set():
+                if label == '索拉指南' and not f2_tried:
+                    f2_tried = True
+                    self.controller.press_key('F2', 70)
+                    self.log('    大世界按 F2 直接打开索拉指南。')
+                    return True
                 self.controller.press_key('ESC', 70)
                 return True
             return False
 
         return self._checks.transition('进入'+label, ready, action,
                                        timeout=40 if label == '索拉指南' else 22, max_actions=6,
-                                       action_delay=lambda: .2 if initial_escape else 1.8)
+                                       action_delay=lambda: (.6 if f2_tried and not esc_fallback_tried else .2) if initial_escape else 1.8)
 
     def _tap_page_close(self, path):
         if self._panel(path, '先约电台'):

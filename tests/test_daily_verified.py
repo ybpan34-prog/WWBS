@@ -345,7 +345,7 @@ class DailyVerifiedTests(unittest.TestCase):
         runner.controller.tap.assert_not_called()
 
     def test_daily_start_opens_terminal_without_recognizing_world(self):
-        for initial, expected_esc, expected_click in (('unknown', 1, 1), ('terminal', 0, 1), ('guide', 0, 0)):
+        for initial, expected_keys, expected_click in (('unknown', ['F2'], 0), ('terminal', [], 1), ('guide', [], 0)):
             with self.subTest(initial=initial):
                 nav, runner = self.navigation()
                 screen = [initial]
@@ -355,14 +355,31 @@ class DailyVerifiedTests(unittest.TestCase):
                 nav._panel = Mock(side_effect=lambda path, label='索拉指南': label == '索拉指南' and screen[0] == 'guide')
                 nav._world = Mock(side_effect=AssertionError('Startup must not verify the overworld'))
                 nav._radio_obtained_confirmation = Mock(return_value=None)
-                runner.controller.press_key.side_effect = lambda *args: screen.__setitem__(0, 'terminal')
+                runner.controller.press_key.side_effect = lambda key, *args: screen.__setitem__(0, 'guide' if key == 'F2' else 'terminal')
                 runner.controller.tap.side_effect = lambda *args: screen.__setitem__(0, 'guide')
                 with (patch('tasks.daily_checks.time.monotonic', side_effect=lambda: elapsed[0]),
                       patch('tasks.daily_verified.terminal_target', side_effect=lambda *args: (900, 700) if screen[0] == 'terminal' else None)):
                     self.assertTrue(nav._open_terminal_destination('索拉指南', open_terminal_directly=True))
-                self.assertEqual(runner.controller.press_key.call_count, expected_esc)
+                self.assertEqual([call.args[0] for call in runner.controller.press_key.call_args_list], expected_keys)
                 self.assertEqual(runner.controller.tap.call_count, expected_click)
                 nav._world.assert_not_called()
+
+    def test_daily_start_f2_falls_back_to_escape_when_f2_does_not_open_guide(self):
+        nav, runner = self.navigation()
+        screen = ['unknown']
+        elapsed = [0.]
+        runner._capture_for_matching = Mock()
+        runner._sleep_interruptible = lambda seconds: elapsed.__setitem__(0, elapsed[0] + seconds)
+        nav._panel = Mock(side_effect=lambda path, label='索拉指南': label == '索拉指南' and screen[0] == 'guide')
+        nav._world = Mock(side_effect=AssertionError('Startup must not verify the overworld'))
+        nav._radio_obtained_confirmation = Mock(return_value=None)
+        runner.controller.press_key.side_effect = lambda key, *args: screen.__setitem__(0, 'terminal' if key == 'ESC' else 'unknown')
+        runner.controller.tap.side_effect = lambda *args: screen.__setitem__(0, 'guide')
+        with (patch('tasks.daily_checks.time.monotonic', side_effect=lambda: elapsed[0]),
+              patch('tasks.daily_verified.terminal_target', side_effect=lambda *args: (900, 700) if screen[0] == 'terminal' else None)):
+            self.assertTrue(nav._open_terminal_destination('索拉指南', open_terminal_directly=True))
+        self.assertEqual([call.args[0] for call in runner.controller.press_key.call_args_list], ['F2', 'ESC'])
+        self.assertEqual(runner.controller.tap.call_count, 1)
 
     def test_activity_claims_reported_rows_then_visible_chest_and_closes(self):
         nav, runner = self.navigation()

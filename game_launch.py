@@ -49,7 +49,11 @@ def discover():
                 continue
     for drive in 'CDEFGHIJKLMNOPQRSTUVWXYZ':
         if ctypes.windll.kernel32.GetDriveTypeW(drive + ':\\') == 3:
-            paths.setdefault('官服', []).append(Path(drive + ':/Wuthering Waves/launcher.exe'))
+            paths.setdefault('官服', []).extend((
+                Path(drive + ':/Wuthering Waves/launcher.exe'),
+                Path(drive + ':/Wuthering Waves Game/launcher.exe'),
+                Path(drive + ':/KuroGame/Wuthering Waves/launcher.exe'),
+            ))
             paths.setdefault('WeGame', []).append(Path(drive + ':/WeGame/wegame.exe'))
     return {k: next((str(p) for p in values if p.is_file()), '') for k, values in paths.items()}
 
@@ -85,7 +89,8 @@ def window(channel=None):
                 matches.append(hwnd)
         elif kind != 'UnrealWindow' and (
             (channel == 'WeGame' and title in ('wegame', '腾讯wegame', 'wegame游戏商店'))
-            or (channel == '官服' and title in ('鸣潮', '鸣潮启动器', 'wuthering waves', '鸣潮启动器端'))):
+            or (channel == '官服' and title in ('鸣潮', '鸣潮启动器', 'wuthering waves', '鸣潮启动器端',
+                                               'wuthering waves launcher', '鸣潮 launcher', 'kuro launcher'))):
             matches.append(hwnd)
         return True
 
@@ -114,7 +119,7 @@ def decide(rows, channel=None, reward=False, selected=False):
         return hits[0] if len(hits) == 1 else None
     if channel == 'WeGame' and re.search(r'微信扫.{0,3}扫登录', text):
         return '验证', None
-    if re.search('扫码登录|扫描二维码|验证码|安全验证|账号密码登录|同意并继续|实名认证', text):
+    if re.search('扫码登录|扫描二维码|验证码|安全验证|账号密码登录|手机号登录|密码登录|邮箱登录|请输入手机号|请输入密码|同意并继续|实名认证', text):
         return '验证', None
     if channel:
         if re.search('下载中|正在更新|更新中|正在安装|修复中|正在校验|解压中', text):
@@ -123,7 +128,7 @@ def decide(rows, channel=None, reward=False, selected=False):
             return '选择鸣潮', find('鸣潮')
         if channel == 'WeGame' and '鸣潮' not in text:
             return '等待鸣潮详情页', None
-        return '启动游戏', find('启动游戏|开始游戏|进入游戏|立即启动')
+        return '启动游戏', find('启动游戏|开始游戏|进入游戏|立即启动|立即进入')
     monthly = bool(re.search('月相观测卡|月相观测凭证|月相观测补给', text))
     if re.search('续费|购买|充值|支付|到期|商城|订购|立即续', text):
         return '关闭提示', find('取消|稍后再说|暂不续费|关闭') if monthly else None
@@ -140,7 +145,10 @@ def decide(rows, channel=None, reward=False, selected=False):
         return '关闭奖励', find('点击空白处继续|点击任意位置继续|点击任意处继续')
     if '公告' in text or '活动详情' in text or '登录活动' in text:
         return '关闭公告', find('关闭公告|关闭')
-    return '进入游戏', find('点击进入游戏|点击进入|进入游戏|点击任意位置进入游戏|点击屏幕进入游戏')
+    connect = find(r'(?:点击连接|开始连接|点击开始连接|点击登录|登录游戏)[。！!]?')
+    if connect:
+        return '点击连接', connect
+    return '进入游戏', find(r'(?:点击进入游戏|点击进入|进入游戏|点击任意位置进入游戏|点击屏幕进入游戏)[。！!]?')
 
 
 def sidebar_game(image):
@@ -474,7 +482,7 @@ def prepare(controller, config, stop, log, standalone):
                             stop.wait(.5)
                             continue
                         last = None
-                    if action == '点击连接' and last == action and connections < 3 and time.monotonic() >= reconnect_at:
+                    if action in ('点击连接', '进入游戏') and last == action and connections < 4 and time.monotonic() >= reconnect_at:
                         last = None
                     if action in ('领取月卡', '关闭奖励') and last == action and time.monotonic() >= reconnect_at:
                         last = None
@@ -489,10 +497,12 @@ def prepare(controller, config, stop, log, standalone):
                             if im.size != size:
                                 continue
                             diff = ImageChops.difference(before, im.crop(region).convert('L'))
-                            if action != '领取月卡' and ImageStat.Stat(diff).mean[0] > 9:
+                            max_diff = 28 if action in ('点击连接', '进入游戏') else 9
+                            if action != '领取月卡' and ImageStat.Stat(diff).mean[0] > max_diff:
                                 continue
                         checked, updated = identify()
-                        if checked != action or not updated or max(abs(x-updated[0]), abs(y-updated[1])) > 4:
+                        max_shift = 8 if action in ('点击连接', '进入游戏', '领取月卡') else 4
+                        if checked != action or not updated or max(abs(x-updated[0]), abs(y-updated[1])) > max_shift:
                             continue
                         if stop.is_set():
                             return
@@ -501,7 +511,7 @@ def prepare(controller, config, stop, log, standalone):
                         outcome = client.tap(x, y, precise=True, verify_bounds=True, foreground_only=True)
                         if not outcome.get('cancelled'):
                             last = action
-                            if action == '点击连接':
+                            if action in ('点击连接', '进入游戏'):
                                 connections += 1
                                 reconnect_at = time.monotonic()+8
                             elif action in ('领取月卡', '关闭奖励'):

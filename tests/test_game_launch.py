@@ -179,6 +179,13 @@ class LaunchTests(unittest.TestCase):
     def test_login_verification_never_clicks(self):
         for text in ("扫码登录", "安全验证", "验证码"):
             self.assertEqual(g.decide(rows(text, "微信快捷登录"), "WeGame"), ("验证", None))
+        for text in ("手机号登录", "密码登录", "请输入手机号"):
+            self.assertEqual(g.decide(rows(text, "点击连接")), ("验证", None))
+
+    def test_official_ocr_connect_and_enter_game(self):
+        self.assertEqual(g.decide(rows("点击连接")), ("点击连接", (10, 50)))
+        self.assertEqual(g.decide(rows("开始连接")), ("点击连接", (10, 50)))
+        self.assertEqual(g.decide(rows("点击进入游戏。")), ("进入游戏", (10, 50)))
 
     def test_login_click_once_then_wait(self):
         import threading
