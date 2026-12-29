@@ -1139,7 +1139,7 @@ class Combat4CTask:
             return None, ""
 
         scales = []
-        candidates = (scale,) if fast else (scale, scale * 0.97, scale * 1.03)
+        candidates = (scale,) if fast else (scale, scale * 0.97, scale * 1.03, scale * 0.92, scale * 0.88, scale * 1.08)
         for candidate in candidates:
             if candidate > 0.2 and all(abs(candidate - known) > 0.01 for known in scales):
                 scales.append(candidate)

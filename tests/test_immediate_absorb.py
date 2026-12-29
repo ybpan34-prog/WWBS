@@ -107,7 +107,7 @@ class ImmediateAbsorbTests(unittest.TestCase):
             runner._run_4c_combat(Mock(timeout=30))
         runner.controller.left_click.assert_not_called()
         runner.controller.press_binding.assert_not_called()
-        runner.controller.press_key.assert_not_called()
+        runner.controller.press_key.assert_called_once_with('2', 80)
         runner._collect_4c_reward.assert_called_once_with(1)
         self.assertFalse(runner.stop_event.is_set())
 

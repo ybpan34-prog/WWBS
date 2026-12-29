@@ -47,9 +47,12 @@ class HandoffTests(unittest.TestCase):
 
     def press(self, key, duration):
         self.assertIn(self.stage, ('world', 'radio'))
-        self.assertEqual(key, 'ESC')
         self.actions.append(self.stage)
-        self.stage = 'terminal'
+        if self.stage == 'world' and key == 'F2':
+            self.stage = 'activity'
+        else:
+            self.assertEqual(key, 'ESC')
+            self.stage = 'terminal'
 
     def tap(self, x, y):
         self.actions.append(self.stage)
@@ -68,7 +71,8 @@ class HandoffTests(unittest.TestCase):
             self.fail(f'Unexpected click {self.stage}: {x}, {y}')
 
     def assert_started(self, start, rounds):
-        self.assertEqual(self.actions, [start, 'terminal', 'activity', 'weekly', 'park'])
+        expected = [start, 'activity', 'weekly', 'park'] if start == 'world' else [start, 'terminal', 'activity', 'weekly', 'park']
+        self.assertEqual(self.actions, expected)
         self.cycle.assert_called_once()
         weekly, step = self.cycle.call_args.args
         self.assertEqual(weekly.max_cycles, rounds)

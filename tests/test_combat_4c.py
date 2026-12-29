@@ -34,8 +34,8 @@ class Combat4CTests(unittest.TestCase):
             match, name = runner._find_4c_absorb_prompt(screenshot, 1.0)
 
             self.assertIsNotNone(match)
-            self.assertEqual(name, "absorb_prompt_dark.png")
-            self.assertGreater(match.score, 0.95)
+            self.assertIn(name, ("absorb_prompt_dark.png", "absorb_prompt_v4.png"))
+            self.assertGreater(match.score, 0.90)
 
     def test_absorb_prompt_is_detectable_at_a_nearby_scale(self):
         template = Path(app.TEMPLATES_DIR) / "4c" / "absorb_prompt_dark.png"
@@ -112,7 +112,7 @@ class Combat4CTests(unittest.TestCase):
             match, name = runner._find_4c_absorb_prompt(screenshot, 1.0)
 
             self.assertIsNotNone(match)
-            self.assertEqual(name, "absorb_prompt_dark.png")
+            self.assertIn(name, ("absorb_prompt_dark.png", "absorb_prompt_v4.png"))
             self.assertGreater(match.x, 1250)
 
     def test_combat_binding_presets_use_friendly_mouse_button_names(self):

@@ -38,6 +38,11 @@ class VerifiedDailyNavigation(Daily154Navigation):
             return
         # 呜呜企划-整备活动已结束，日常收尾不再尝试核销邮币。
 
+    def _run_daily_battle(self, step, skill_key, ultimate_key, cycle_index):
+        super()._run_daily_battle(step, skill_key, ultimate_key, cycle_index)
+        if not self.stop_event.is_set():
+            self._runner._switch_to_slot_two_for_reward(cycle_index)
+
     def _collect_daily_reward(self, cycle_index):
         return self._runner._collect_daily_reward_in_stages(cycle_index)
 

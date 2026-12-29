@@ -118,8 +118,8 @@ class RecheckTests(unittest.TestCase):
         monitor.poll.side_effect = [(True,), (None,), (None,)]
         with patch("tasks.combat_4c.BattleMonitor", return_value=monitor), \
                 patch("tasks.combat_4c.time.monotonic", return_value=10) as clock:
-            runner._sleep_interruptible.side_effect = lambda _: setattr(clock, "return_value", clock.return_value + 9)
-            with self.assertRaisesRegex(TaskSafetyStop, "8 秒"):
+            runner._sleep_interruptible.side_effect = lambda _: setattr(clock, "return_value", clock.return_value + 16)
+            with self.assertRaisesRegex(TaskSafetyStop, "15 秒"):
                 runner._run_4c_combat(Mock(timeout=90))
         runner._collect_4c_reward.assert_not_called()
         runner._restart_4c_challenge.assert_not_called()

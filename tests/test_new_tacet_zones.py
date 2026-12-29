@@ -1,4 +1,4 @@
-import tempfile
+﻿import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -103,7 +103,7 @@ class NewTacetZoneTests(unittest.TestCase):
     def test_new_zones_are_first_in_selector(self):
         self.assertIn("沉心域无音区", app.DAILY_ZONE_NAMES)
         self.assertIn("烬心域无音区", app.DAILY_ZONE_NAMES)
-        self.assertEqual(app.DAILY_ZONE_NAMES[:2], ("沉心域无音区", "烬心域无音区"))
+        self.assertEqual(app.DAILY_ZONE_NAMES[:3], ("无法地带无音区", "沉心域无音区", "烬心域无音区"))
         self.assertEqual(len(set(app.DAILY_ZONE_TEMPLATES.values())), len(app.DAILY_ZONE_NAMES))
 
     def test_real_rows_match_their_own_name_and_button_at_multiple_resolutions(self):

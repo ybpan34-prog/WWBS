@@ -1241,7 +1241,6 @@ class OtherTask:
         self._sleep_interruptible(0.25)
 
     def _collect_daily_reward_in_stages(self, cycle_index: int) -> bool:
-        self._switch_to_slot_two_for_reward(cycle_index)
         screenshot = APP_DIR / "_runtime_screenshot.png"
         started = time.monotonic()
         deadline = started + REWARD_SEARCH_SECONDS
@@ -1364,7 +1363,6 @@ class OtherTask:
         raise RuntimeError("奖励阶段未找到可领取的光球，已停止。")
 
     def _collect_daily_reward(self, cycle_index: int, *, claim_dialog=None, claim_reward=None) -> bool:
-        self._switch_to_slot_two_for_reward(cycle_index)
         detect_dialog = claim_dialog or self._daily_reward_dialog_present
         claim = claim_reward or self._claim_daily_double_reward
         wait_dialog = (lambda: self._wait_daily_reward_dialog(claim_dialog=detect_dialog)
