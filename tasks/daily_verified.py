@@ -183,7 +183,7 @@ class VerifiedDailyNavigation(Daily154Navigation):
 
         return self._checks.transition('进入'+label, ready, action,
                                        timeout=40 if label == '索拉指南' else 22, max_actions=6,
-                                       action_delay=lambda: (.6 if f2_tried and not esc_fallback_tried else .2) if initial_escape else 1.8)
+                                       action_delay=lambda: (2.6 if f2_tried and not esc_fallback_tried else .2) if initial_escape else 2.6)
 
     def _tap_page_close(self, path):
         if self._panel(path, '先约电台'):

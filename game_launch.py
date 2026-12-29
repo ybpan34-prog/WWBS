@@ -441,6 +441,12 @@ def prepare(controller, config, stop, log, standalone):
                         continue
                     client.screencap(frame, foreground_only=True)
                     hud = game and Daily154Navigation._overworld_hud_ready(frame)
+                    fresh_start = bool(channel or last)
+                    has_slot = (hud and callable(getattr(type(controller), 'active_character_slot', None))
+                                and controller.active_character_slot(frame) is not None)
+                    if game and not fresh_start and hud and has_slot:
+                        log('已确认大世界，启动流程结束。')
+                        return
                     if not ocr:
                         ocr = WindowsOcr()
                     source = None if game else channel
