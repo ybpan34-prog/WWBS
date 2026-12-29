@@ -1,4 +1,4 @@
-"""One reminder when the first visible weekly speed control is below MAX."""
+"""Auto-switch the weekly speed control to MAX when a visible toolbar is below MAX."""
 import re
 import unicodedata
 
@@ -9,11 +9,15 @@ from image_matcher import MatchResult
 from windows_ocr import WindowsOcr
 
 
-def speed_text(lines, region):
+def _speed_words(lines, region):
     left, top, right, bottom = region
-    words = [word for line in lines for word in line.get('words', [])
-             if left <= word['x']+word['width']/2 < right
-             and top <= word['y']+word['height']/2 < bottom]
+    return [word for line in lines for word in line.get('words', [])
+            if left <= word['x']+word['width']/2 < right
+            and top <= word['y']+word['height']/2 < bottom]
+
+
+def speed_text(lines, region):
+    words = _speed_words(lines, region)
     text = ''.join(str(word.get('text', '')) for word in sorted(words, key=lambda word: word['x']))
     text = unicodedata.normalize('NFKC', text).upper().replace('×', 'X')
     text = re.sub(r'[^A-Z0-9.]', '', text)
@@ -27,11 +31,43 @@ def speed_text(lines, region):
     return None
 
 
+def _speed_button_center(lines, region, anchor, scale):
+    words = _speed_words(lines, region)
+    if words:
+        xs = [float(w['x']) for w in words]
+        ys = [float(w['y']) for w in words]
+        ws = [float(w['width']) for w in words]
+        hs = [float(w['height']) for w in words]
+        cx = round((min(xs) + max(x + w for x, w in zip(xs, ws))) / 2)
+        cy = round((min(ys) + max(y + h for y, h in zip(ys, hs))) / 2)
+        return cx, cy
+    return round(anchor.x + 435 * scale), round(anchor.y + 13 * scale)
+
+
 class WeeklySpeedReminder:
+    MAX_SWITCH_CLICKS = 5
+
     def __init__(self, *, ocr_factory=WindowsOcr):
         self.ocr_factory = ocr_factory
         self.finished = False
         self.previous = None
+
+    @staticmethod
+    def _is_max_template(screenshot, vision, scale, region) -> bool:
+        try:
+            vision.matcher.find_fast(screenshot, 'weekly/speed_max.png', .9, scale,
+                                     region=region, max_width=600)
+            return True
+        except (OSError, RuntimeError):
+            pass
+        try:
+            with Image.open(screenshot) as im:
+                s1080 = im.width / 1920
+            vision.matcher.find_fast(screenshot, 'weekly/speed_max_1080.png', .82, s1080,
+                                     region=region, max_width=1920)
+            return True
+        except (OSError, RuntimeError):
+            return False
 
     def observe(self, screenshot, vision, runner):
         if self.finished or runner.stop_event.is_set():
@@ -46,12 +82,7 @@ class WeeklySpeedReminder:
             if region[2]-region[0] < 30*scale or region[3] <= region[1]:
                 return
             pixels = np.asarray(image.crop(region).convert('L').resize((96, 32)), dtype=np.int16)
-        try:
-            vision.matcher.find_fast(screenshot, 'weekly/speed_max.png', .9, scale,
-                                     region=region, max_width=600)
-        except (OSError, RuntimeError):
-            pass
-        else:
+        if self._is_max_template(screenshot, vision, scale, region):
             self.finished = True
             return
         previous = self.previous
@@ -61,10 +92,50 @@ class WeeklySpeedReminder:
         # Use optional local OCR only once, after two fresh stable toolbar views.
         # No new OCR dependency is imposed on the rest of the weekly task.
         worker = None
+        lines = []
         try:
             worker = self.ocr_factory()
             lines = worker.recognize(screenshot, cancelled=runner.stop_event.is_set, timeout=2.5)
             speed = speed_text(lines, region)
+            if runner.stop_event.is_set() or speed == 'MAX':
+                self.finished = True
+                return True
+            if speed and not getattr(runner, 'dry_run', False):
+                cx, cy = _speed_button_center(lines, region, anchor, scale)
+                runner.log(f'    检测到周常当前倍速为 {speed}（非 MAX），自动点击 ({cx}, {cy}) 切换至 MAX。')
+                latest_speed = speed
+                for click_index in range(1, self.MAX_SWITCH_CLICKS + 1):
+                    if runner.stop_event.is_set():
+                        return True
+                    runner.controller.tap(cx, cy)
+                    if callable(getattr(runner, '_sleep_interruptible', None)):
+                        runner._sleep_interruptible(0.35)
+                    else:
+                        runner.stop_event.wait(0.35)
+                    if runner.stop_event.is_set():
+                        return True
+                    if callable(getattr(runner, '_capture_for_matching', None)):
+                        runner._capture_for_matching(screenshot)
+                    if self._is_max_template(screenshot, vision, scale, region):
+                        runner.log(f'    已自动将周常倍速切换为 MAX（共点击 {click_index} 次）。')
+                        self.finished = True
+                        return True
+                    try:
+                        next_lines = worker.recognize(screenshot, cancelled=runner.stop_event.is_set, timeout=2.5)
+                        latest_speed = speed_text(next_lines, region) or latest_speed
+                    except InterruptedError:
+                        return True
+                    except (OSError, RuntimeError, ValueError):
+                        pass
+                    if latest_speed == 'MAX':
+                        runner.log(f'    已自动将周常倍速切换为 MAX（共点击 {click_index} 次）。')
+                        self.finished = True
+                        return True
+                self.finished = True
+                message = f'已尝试自动点击切换周常倍速（当前仍为 {latest_speed}），尚未确认达到 MAX，请手动检查右上角倍速。'
+                runner.log('    倍速提醒：'+message)
+                runner.warning(message)
+                return True
         except InterruptedError:
             return
         except (OSError, RuntimeError, ValueError):
@@ -76,9 +147,75 @@ class WeeklySpeedReminder:
         if runner.stop_event.is_set() or speed == 'MAX':
             return True
         if speed:
-            message = f'周常当前倍速为{speed}，尚未设为MAX，请手动把右上角倍速改成MAX。'
+            message = f'周常当前倍速为{speed}，尚未设为MAX（预演模式未自动点击）。'
         else:
-            message = '暂时无法确认周常倍速，请手动检查右上角是否为MAX；程序不会替你切换倍速。'
+            message = '暂时无法确认周常倍速，请手动检查右上角是否为MAX。'
         runner.log('    倍速提醒：'+message)
         runner.warning(message)
         return True  # OCR may have outlasted a transition: refresh before input.
+
+
+def ensure_board_speed_max(screenshot, runner, *, max_clicks: int = 5) -> bool:
+    """Detect non-MAX orange speed pill on the weekly park board and click until MAX."""
+    from pathlib import Path
+    from image_matcher import TemplateMatcher
+
+    path = Path(screenshot)
+    if not path.is_file() or runner.stop_event.is_set():
+        return False
+    templates_root = Path(__file__).resolve().parent.parent / 'templates'
+    matcher = TemplateMatcher(templates_root)
+
+    def inspect_pill(img_path: Path):
+        with Image.open(img_path) as im:
+            w, h = im.size
+            titlebar = max(0, h - round(w * 9 / 16))
+            ch = max(1, h - titlebar)
+            region = (round(w * 0.62), titlebar + round(ch * 0.03),
+                      round(w * 0.72), titlebar + round(ch * 0.11))
+            crop = np.asarray(im.crop(region).convert('RGB'), dtype=np.int16)
+        orange = (crop[:, :, 0] > 205) & (crop[:, :, 1] > 120) & (crop[:, :, 1] < 200) & (crop[:, :, 2] < 105)
+        ratio = float(orange.mean())
+        if ratio < 0.12:
+            return False, False, None
+        ys, xs = np.where(orange)
+        center = (region[0] + int(xs.mean()), region[1] + int(ys.mean()))
+        scale = w / 1920.0
+        for sc in (scale, scale * 0.96, scale * 1.04):
+            try:
+                matcher.find_fast(img_path, 'weekly/speed_max_1080.png', 0.82, sc,
+                                  region=region, max_width=1920)
+                return True, True, center
+            except (OSError, RuntimeError):
+                continue
+        return True, False, center
+
+    visible, is_max, center = inspect_pill(path)
+    if not visible:
+        return False
+    if is_max:
+        return True
+    runner.log(f'    检测到周常倍速不为 MAX，自动点击 ({center[0]}, {center[1]}) 切换至 MAX。')
+    for click_index in range(1, max_clicks + 1):
+        if runner.stop_event.is_set():
+            return False
+        runner.controller.tap(center[0], center[1])
+        if callable(getattr(runner, '_sleep_interruptible', None)):
+            runner._sleep_interruptible(0.35)
+        else:
+            runner.stop_event.wait(0.35)
+        if runner.stop_event.is_set():
+            return False
+        capture = getattr(runner, '_capture_for_matching', None)
+        if callable(capture):
+            capture(path)
+        elif hasattr(runner, 'controller') and callable(getattr(runner.controller, 'screencap', None)):
+            runner.controller.screencap(path)
+        visible, is_max, next_center = inspect_pill(path)
+        if is_max:
+            runner.log(f'    已自动将周常倍速切换为 MAX（共点击 {click_index} 次）。')
+            return True
+        if next_center is not None:
+            center = next_center
+    runner.log(f'    已尝试点击周常倍速按钮 {max_clicks} 次，将继续执行周常。')
+    return True

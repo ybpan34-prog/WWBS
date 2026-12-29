@@ -448,7 +448,14 @@ class VerifiedDailyNavigation(Daily154Navigation):
 
     def _click_daily_template(self, template_name, label, *, timeout=10., threshold=.72, region_ratio=None):
         def source_action(path):
-            match = self._match(path, template_name, threshold)
+            if region_ratio is not None:
+                with Image.open(path) as source:
+                    width, height = source.size
+                x1, y1, x2, y2 = region_ratio
+                region = (round(width * x1), round(height * y1), round(width * x2), round(height * y2))
+                match = self._find_daily_template(template_name, threshold=threshold, region=region, screenshot=path)
+            else:
+                match = self._match(path, template_name, threshold)
             return self._tap(match.center) if match is not None else False
         if template_name == 'guide_battle_tab.png':
             destination = lambda p: self._guide_material_page_present(p) or (
@@ -647,6 +654,17 @@ class VerifiedDailyNavigation(Daily154Navigation):
             self.log('    已复核周度游历仍未完成，接入1.5.0周常流程。')
             self._start_weekly_travel_from_selected_page()
 
+    def _activity_title_present(self, screen) -> bool:
+        try:
+            with Image.open(screen) as source:
+                width, height = source.size
+            region = (round(width * .02), round(height * .04), round(width * .26), round(height * .16))
+            if self._find_daily_template('activity_title.png', threshold=.82, region=region, screenshot=screen) is not None:
+                return True
+        except OSError:
+            pass
+        return self._match(screen, 'activity_title.png', .82) is not None
+
     def _start_weekly_travel_from_selected_page(self):
         from tasks.weekly_150 import continue_from_daily
         return continue_from_daily(self._runner)
@@ -665,7 +683,7 @@ class VerifiedDailyNavigation(Daily154Navigation):
             elif self._weekly_travel_page_present(screen):
                 state[0] = 'complete'
             elif self._daily_activity_page_present(screen) and (
-                    vision.inactive_tab(screen) or self._match(screen, 'activity_title.png', .82)):
+                    vision.inactive_tab(screen) or self._activity_title_present(screen)):
                 state[0] = 'complete' if self._daily_activity_score_full(screen) else 'pending'
             else:
                 state[0] = ''

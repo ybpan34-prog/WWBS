@@ -118,6 +118,7 @@ class WeeklyRuntime(OriginalRunner):
         self._expected_template = None
         self._exit_click_at = None
         self._failed_template = None
+        self._speed_max_checked = False
         self._completed_templates = set()
         self._shop_closed_for = None
         self._board_verified = False
@@ -560,6 +561,11 @@ class WeeklyRuntime(OriginalRunner):
                     continue
                 if self.stop_event.is_set():
                     return
+                if not self._speed_max_checked and name in DAY_BUTTONS and not self.dry_run:
+                    from tasks.weekly_speed import ensure_board_speed_max
+                    frame_path = self._last_frame or (APP_DIR / '_runtime_screenshot.png')
+                    if ensure_board_speed_max(frame_path, self):
+                        self._speed_max_checked = True
                 self.log(f'    找到 {name}: ({x}, {y}) 相似度 {score:.3f}')
                 if not self.dry_run:
                     self._click_cycle_template(current, x, y)
