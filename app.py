@@ -123,8 +123,21 @@ DEFAULT_CONFIG = USER_SETTINGS_DIR / "weekly_tasks.json"
 TEMPLATES_DIR = APP_DIR / "templates"
 DEFAULT_GROUP_KEY = "default"
 APP_ICON = APP_DIR / "wwbs.ico"
-APP_VERSION = "1.7.1"
-APP_BUILD = 5
+def _load_bundled_version() -> tuple[str, int]:
+    version, build = "1.7.2", 4
+    try:
+        data = json.loads((APP_DIR / "wwbs-version.json").read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            if isinstance(data.get("version"), str) and data["version"].strip():
+                version = data["version"].strip()
+            if isinstance(data.get("build"), int) and data["build"] > 0:
+                build = data["build"]
+    except Exception:
+        pass
+    return version, build
+
+
+APP_VERSION, APP_BUILD = _load_bundled_version()
 FREE_NOTICE = "B站作者：屑饼干吃腻了，本工具完全免费，请勿付费购买，谨防诈骗"
 COMBAT_PRESETS_CONFIG = (Path(sys.executable).resolve().parent
                          if getattr(sys, "frozen", False) else APP_DIR) / "combat-presets.json"
@@ -2098,34 +2111,41 @@ class App:
         saved_count = settings.get("four_c_count", 30)
         if type(saved_count) is not int or not 1 <= saved_count <= 9999:
             saved_count = 30
+        saved_absorb_every = settings.get("four_c_absorb_every", 1)
+        if type(saved_absorb_every) is not int or not 1 <= saved_absorb_every <= 9999:
+            saved_absorb_every = 1
         count = saved_count
+        absorb_every = saved_absorb_every
         if ask_count:
-            count = self._ask_4c_count(saved_count)
-            if count is None:
+            chosen = self._ask_4c_count(saved_count, saved_absorb_every)
+            if chosen is None:
                 return
+            count, absorb_every = chosen
             settings["four_c_count"] = count
+            settings["four_c_absorb_every"] = absorb_every
             try:
                 APP_SETTINGS_CONFIG.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
             except OSError:
                 messagebox.showerror("保存失败", "无法记住刷取次数，请检查程序目录权限。", parent=self.root)
                 return
+        self._four_c_absorb_every_run = absorb_every
         self._start_named_task_real("4C刷取", count, overworld=self.four_c_location.get() == "大世界")
 
-    def _ask_4c_count(self, initial: int) -> int | None:
+    def _ask_4c_count(self, initial: int, initial_absorb_every: int | None = None):
         dialog = Toplevel(self.root)
         dialog.title("4C刷取次数")
         dialog.transient(self.root)
         dialog.resizable(False, False)
         dialog.configure(bg=COLORS["app_bg"])
-        dialog.geometry("390x210")
+        dialog.geometry("390x305")
         shell, body = self._rounded_panel(dialog, padding=18, outer_color=COLORS["app_bg"])
         shell.pack(fill=BOTH, expand=True, padx=14, pady=14)
         Label(body, text="4C刷取次数", font=(FONT_FAMILY, 13, "bold"),
               bg=COLORS["panel_alt"], fg=COLORS["text"]).pack(anchor="w")
         hint = Label(body, text="要刷取多少次？会自动记住上次的次数（1–9999）。",
                      bg=COLORS["panel_alt"], fg=COLORS["muted"], wraplength=310, justify=LEFT, anchor='w')
-        hint.pack(fill=X, pady=(6,12))
-        hint.bind('<Configure>', lambda event: hint.configure(wraplength=max(160,event.width-4)))
+        hint.pack(fill=X, pady=(6, 8))
+        hint.bind('<Configure>', lambda event: hint.configure(wraplength=max(160, event.width - 4)))
         value = StringVar(value=str(initial))
         input_shell, input_body = self._rounded_panel(body, padding=6,
                                                       color=COLORS["panel"],
@@ -2135,19 +2155,41 @@ class App:
                       bg=COLORS["panel"], fg=COLORS["text"],
                       insertbackground=COLORS["text"], relief="flat", bd=0)
         entry.pack(fill=X, padx=4)
+
+        absorb_hint = Label(body, text="刷取多少次吸收一次？（1 = 每次都吸收，最后一轮也会自动吸收）",
+                            bg=COLORS["panel_alt"], fg=COLORS["muted"], wraplength=310, justify=LEFT, anchor='w')
+        absorb_hint.pack(fill=X, pady=(10, 6))
+        absorb_hint.bind('<Configure>', lambda event: absorb_hint.configure(wraplength=max(160, event.width - 4)))
+        absorb_value = StringVar(value=str(initial_absorb_every if initial_absorb_every is not None else 1))
+        absorb_shell, absorb_body = self._rounded_panel(body, padding=6,
+                                                        color=COLORS["panel"],
+                                                        outer_color=COLORS["panel_alt"])
+        absorb_shell.pack(fill=X)
+        absorb_entry = Entry(absorb_body, textvariable=absorb_value, font=(FONT_FAMILY, 11),
+                             bg=COLORS["panel"], fg=COLORS["text"],
+                             insertbackground=COLORS["text"], relief="flat", bd=0)
+        absorb_entry.pack(fill=X, padx=4)
+
         error = Label(body, text="", bg=COLORS["panel_alt"], fg=COLORS["primary"])
         error.pack(anchor="w", pady=(4, 0))
-        result = {"count": None}
+        result = {"value": None}
 
         def accept() -> None:
             try:
                 count = int(value.get().strip())
             except ValueError:
                 count = 0
+            try:
+                absorb_every = int(absorb_value.get().strip())
+            except ValueError:
+                absorb_every = 0
             if not 1 <= count <= 9999:
-                error.configure(text="请输入 1 到 9999 之间的整数。")
+                error.configure(text="刷取次数请输入 1 到 9999 之间的整数。")
                 return
-            result["count"] = count
+            if not 1 <= absorb_every <= 9999:
+                error.configure(text="吸收间隔请输入 1 到 9999 之间的整数。")
+                return
+            result["value"] = count if initial_absorb_every is None else (count, absorb_every)
             dialog.destroy()
 
         actions = Frame(body, bg=COLORS["panel_alt"])
@@ -2161,7 +2203,7 @@ class App:
         entry.select_range(0, END)
         dialog.grab_set()
         self.root.wait_window(dialog)
-        return result["count"]
+        return result["value"]
 
     def _apply_auto_shutdown_setting(self) -> None:
         self._save_auto_shutdown_setting()
@@ -2265,16 +2307,14 @@ class App:
         self.header = Frame(self.root, padx=24, pady=12, bg=COLORS["app_bg"])
         self.header.pack(side=TOP, fill=X)
         Label(self.header, text="wwbs", font=(FONT_FAMILY, 22, "bold"), fg=COLORS["text"], bg=COLORS["app_bg"]).pack(side=LEFT)
-        Label(self.header, text=FREE_NOTICE, font=(FONT_FAMILY, 9), fg=COLORS["text"],
-              bg=COLORS["app_bg"]).pack(side=LEFT, padx=(10, 8))
         self._appearance_button = self._ui_button(
             self.header, text=self._appearance_button_text(), command=self._toggle_appearance, width=10)
         self._appearance_button.pack(side=RIGHT)
         self._rounded_button(self.header, "检查更新", self._check_for_updates, width=92).pack(side=RIGHT, padx=(0, 8))
         self._rounded_button(self.header, "关于", self._show_about, width=66).pack(side=RIGHT, padx=(0, 8))
-        self._rounded_button(self.header, "更新公告", self._show_update_history, width=92).pack(side=RIGHT, padx=(0, 14))
-        Label(self.header, textvariable=self.status, font=(FONT_FAMILY, 10), fg=COLORS["muted"],
-              bg=COLORS["app_bg"], width=1, anchor="e").pack(side=RIGHT, fill=X, expand=True)
+        self._rounded_button(self.header, "更新公告", self._show_update_history, width=92).pack(side=RIGHT, padx=(0, 12))
+        Label(self.header, text=FREE_NOTICE, font=(FONT_FAMILY, 9), fg=COLORS["text"],
+              bg=COLORS["app_bg"], width=1, anchor="w").pack(side=LEFT, fill=X, expand=True, padx=(10, 12))
 
         nav = Frame(self.root, padx=24, bg=COLORS["app_bg"])
         nav.pack(side=TOP, fill=X, pady=(0, 8))
@@ -3087,27 +3127,37 @@ class App:
             for offset_y in (25, 31, 37):
                 card.create_oval(19, offset_y, 22, offset_y + 3,
                                  fill=COLORS["muted"], outline="", tags="shape")
-            card.create_text(51, 25, text=title, anchor="w", fill=COLORS["text"],
-                             width=max(130, width - 145), font=(FONT_FAMILY, 11, "bold"), tags="shape")
-            description = card.create_text(51, 49, text=detail, anchor="w", fill=COLORS["muted"],
-                                           width=max(130, width - 145), font=(FONT_FAMILY, 9), tags="shape")
+            text_width = max(130, width - 145)
+            title_item = card.create_text(51, 14, text=title, anchor="nw", fill=COLORS["text"],
+                                          width=text_width, font=(FONT_FAMILY, 11, "bold"), tags="shape")
+            title_box = card.bbox(title_item)
+            desc_top = (title_box[3] + 4) if title_box else 38
+            description = card.create_text(51, desc_top, text=detail, anchor="nw", fill=COLORS["muted"],
+                                           width=text_width, font=(FONT_FAMILY, 9), tags="shape")
+            desc_box = card.bbox(description)
+            content_bottom = desc_box[3] if desc_box else (desc_top + detail_line)
             if warning_text:
-                warning = card.create_text(51, card.bbox(description)[3] + 4, text=warning_text,
+                warning = card.create_text(51, content_bottom + 4, text=warning_text,
                                            anchor="nw", fill=COLORS["danger"], width=max(130, width - 72),
                                            font=(FONT_FAMILY, 9), tags="shape")
-                required = max(header_height, card.bbox(warning)[3] + 12)
-                if required != height:
-                    height = required
-                    card.configure(height=height)
-                    draw(state)
-                    return
+                warning_box = card.bbox(warning)
+                if warning_box:
+                    content_bottom = warning_box[3]
+            actual_row_top = max(row_top, content_bottom + 10)
+            required = (actual_row_top + row_step * len(controls) + 4) if controls else max(header_height, content_bottom + 16)
+            if required != height:
+                height = required
+                card.configure(height=height)
+                draw(state)
+                return
             card.create_oval(width - 72, 23, width - 50, 45,
                              outline=COLORS["muted"], width=1, tags="shape")
             card.create_text(width - 61, 34, text="?", fill=COLORS["muted"],
                              font=(FONT_FAMILY, 9, "bold"), tags="shape")
             card.create_text(width - 25, 34, text="›", fill=COLORS["text"],
                              font=(FONT_FAMILY, 19), tags="shape")
-            for _label, _variable, _values, _widget, window in control_rows:
+            for idx, (_label, _variable, _values, _widget, window) in enumerate(control_rows):
+                card.coords(window, 55, actual_row_top + idx * row_step)
                 card.itemconfigure(window, width=max(120, width - 80))
             card.tag_lower("shape")
 
@@ -8309,6 +8359,7 @@ class App:
             'dry_run': self.dry_run.get(),
             'daily_zone': self.daily_zone.get() if hasattr(self, 'daily_zone') else '',
             'skip_4c_absorb': self.skip_4c_absorb.get() if hasattr(self, 'skip_4c_absorb') else False,
+            'absorb_4c_every': max(1, int(getattr(self, '_four_c_absorb_every_run', 1) or 1)),
             'auto_4c_revive': self.auto_4c_revive.get() if hasattr(self, 'auto_4c_revive') else False,
             'boss_challenge': copy.deepcopy(getattr(self, '_boss_challenge_run', {}))}
         self._last_task_started_at = time.monotonic()
@@ -8385,6 +8436,7 @@ class App:
                 daily_orb_confidence=orb_confidence(self.daily_orb_confidence.get()),
                 weekly_test_mode=self.weekly_test_mode.get(),
                 skip_4c_absorb=getattr(self, '_last_job_options', {}).get('skip_4c_absorb', False),
+                absorb_4c_every=getattr(self, '_last_job_options', {}).get('absorb_4c_every', 1),
                 auto_4c_revive=getattr(self, '_last_job_options', {}).get('auto_4c_revive', False),
                 boss_challenge=(BossChallengeEntrance(**self._boss_challenge_run)
                                 if any(task.name == "战歌重奏自动刷取" for task in tasks) else None),
