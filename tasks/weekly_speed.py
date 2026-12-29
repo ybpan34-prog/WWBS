@@ -158,6 +158,7 @@ class WeeklySpeedReminder:
 def ensure_board_speed_max(screenshot, runner, *, max_clicks: int = 5) -> bool:
     """Detect non-MAX orange speed pill on the weekly park board and click until MAX."""
     from pathlib import Path
+    import tempfile
     from image_matcher import TemplateMatcher
 
     path = Path(screenshot)
@@ -165,6 +166,23 @@ def ensure_board_speed_max(screenshot, runner, *, max_clicks: int = 5) -> bool:
         return False
     templates_root = Path(__file__).resolve().parent.parent / 'templates'
     matcher = TemplateMatcher(templates_root)
+    ocr_worker = [None]
+
+    def _pill_ocr_is_max(img_path: Path, region: tuple[int, int, int, int]) -> bool:
+        try:
+            with Image.open(img_path) as im:
+                crop = im.crop(region)
+                up = crop.resize((crop.width * 2, crop.height * 2), Image.Resampling.LANCZOS)
+            with tempfile.TemporaryDirectory(prefix='wwbs-speed-') as tmp:
+                out = Path(tmp) / 'pill.png'
+                up.save(out)
+                if ocr_worker[0] is None:
+                    ocr_worker[0] = WindowsOcr()
+                lines = ocr_worker[0].recognize(out, cancelled=runner.stop_event.is_set, timeout=2.0)
+            txt = ''.join(str(wd.get('text', '')) for line in lines for wd in line.get('words', []))
+            return 'MAX' in unicodedata.normalize('NFKC', txt).upper()
+        except Exception:
+            return False
 
     def inspect_pill(img_path: Path):
         with Image.open(img_path) as im:
@@ -177,45 +195,69 @@ def ensure_board_speed_max(screenshot, runner, *, max_clicks: int = 5) -> bool:
         orange = (crop[:, :, 0] > 205) & (crop[:, :, 1] > 120) & (crop[:, :, 1] < 200) & (crop[:, :, 2] < 105)
         ratio = float(orange.mean())
         if ratio < 0.12:
-            return False, False, None
+            return False, False, None, 0.0
         ys, xs = np.where(orange)
         center = (region[0] + int(xs.mean()), region[1] + int(ys.mean()))
         scale = w / 1920.0
+        best_score = 0.0
         for sc in (scale, scale * 0.96, scale * 1.04):
-            try:
-                matcher.find_fast(img_path, 'weekly/speed_max_1080.png', 0.82, sc,
-                                  region=region, max_width=1920)
-                return True, True, center
-            except (OSError, RuntimeError):
-                continue
-        return True, False, center
+            for tcrop in (None, (10, 6, 106, 30)):
+                try:
+                    m = matcher.find_fast(img_path, 'weekly/speed_max_1080.png', 0.72, sc,
+                                          region=region, template_crop=tcrop, max_width=1920)
+                    return True, True, center, m.score
+                except (OSError, RuntimeError) as exc:
+                    msg = str(exc)
+                    if '最高相似度' in msg:
+                        try:
+                            val = float(msg.split('最高相似度', 1)[1].split('，', 1)[0].strip())
+                            if val > best_score:
+                                best_score = val
+                        except ValueError:
+                            pass
+                    continue
+        if _pill_ocr_is_max(img_path, region):
+            return True, True, center, max(best_score, 0.99)
+        return True, False, center, best_score
 
-    visible, is_max, center = inspect_pill(path)
-    if not visible:
-        return False
-    if is_max:
-        return True
-    runner.log(f'    检测到周常倍速不为 MAX，自动点击 ({center[0]}, {center[1]}) 切换至 MAX。')
-    for click_index in range(1, max_clicks + 1):
-        if runner.stop_event.is_set():
+    try:
+        visible, is_max, center, score = inspect_pill(path)
+        if not visible:
             return False
-        runner.controller.tap(center[0], center[1])
-        if callable(getattr(runner, '_sleep_interruptible', None)):
-            runner._sleep_interruptible(0.35)
-        else:
-            runner.stop_event.wait(0.35)
-        if runner.stop_event.is_set():
-            return False
-        capture = getattr(runner, '_capture_for_matching', None)
-        if callable(capture):
-            capture(path)
-        elif hasattr(runner, 'controller') and callable(getattr(runner.controller, 'screencap', None)):
-            runner.controller.screencap(path)
-        visible, is_max, next_center = inspect_pill(path)
         if is_max:
-            runner.log(f'    已自动将周常倍速切换为 MAX（共点击 {click_index} 次）。')
             return True
-        if next_center is not None:
-            center = next_center
-    runner.log(f'    已尝试点击周常倍速按钮 {max_clicks} 次，将继续执行周常。')
-    return True
+        runner.log(f'    检测到周常倍速不为 MAX（相似度 {score:.2f}），自动点击 ({center[0]}, {center[1]}) 切换至 MAX。')
+        for click_index in range(1, max_clicks + 1):
+            if runner.stop_event.is_set():
+                return False
+            tap_x, tap_y = center
+            if callable(getattr(runner.controller, 'screenshot_to_client', None)):
+                tap_x, tap_y = runner.controller.screenshot_to_client(tap_x, tap_y)
+            runner.controller.tap(tap_x, tap_y)
+            if hasattr(runner.controller, 'move_mouse_relative'):
+                try:
+                    runner.controller.move_mouse_relative(0, 140)
+                except Exception:
+                    pass
+            if callable(getattr(runner, '_sleep_interruptible', None)):
+                runner._sleep_interruptible(0.50)
+            else:
+                runner.stop_event.wait(0.50)
+            if runner.stop_event.is_set():
+                return False
+            capture = getattr(runner, '_capture_for_matching', None)
+            if callable(capture):
+                capture(path)
+            elif hasattr(runner, 'controller') and callable(getattr(runner.controller, 'screencap', None)):
+                runner.controller.screencap(path)
+            visible, is_max, next_center, score = inspect_pill(path)
+            if is_max:
+                runner.log(f'    已自动将周常倍速切换为 MAX（共点击 {click_index} 次，相似度 {score:.2f}）。')
+                return True
+            if next_center is not None:
+                center = next_center
+        runner.log(f'    已尝试点击周常倍速按钮 {max_clicks} 次（最终相似度 {score:.2f}），将继续执行周常。')
+        return True
+    finally:
+        if ocr_worker[0] is not None and hasattr(ocr_worker[0], 'close'):
+            ocr_worker[0].close()
