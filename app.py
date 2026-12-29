@@ -7869,7 +7869,7 @@ class App:
             self._update_events.put(('phase',phase))
             script_path = work_dir / "update.ps1"
             script = install_script(staged, target_dir, work_dir, os.getpid())
-            script_path.write_text(script, encoding="utf-8-sig")
+            script_path.write_bytes(b"\xef\xbb\xbf" + script.encode("utf-8"))
             with self._update_handoff_lock:
                 if self._update_cancelled.is_set():
                     self._update_events.put(('cancelled',))

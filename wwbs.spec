@@ -58,7 +58,7 @@ a = Analysis(
         ('sillytavern-extension', 'sillytavern-extension'),
         ('SILLYTAVERN.md', '.'),
     ],
-    hiddenimports=[],
+    hiddenimports=['encodings.utf_8_sig'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
