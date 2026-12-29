@@ -64,11 +64,17 @@ def upload_seed(seed: str, *, author: str = "", opener=urllib.request.urlopen):
     return result
 
 
-def search_seeds(name='', *, opener=urllib.request.urlopen):
+def search_seeds(name='', *, author='', opener=urllib.request.urlopen):
     name = name.strip()
+    author = author.strip() if isinstance(author, str) else ''
     if len(name) > 10:
         raise ValueError('种子名称最多10个字')
-    result = _request({'name': name}, opener=opener)
+    if len(author) > MAX_AUTHOR_LENGTH:
+        raise ValueError(f'作者名称最多{MAX_AUTHOR_LENGTH}个字')
+    query = {'name': name}
+    if author:
+        query['author'] = author
+    result = _request(query, opener=opener)
     items = result.get('items')
     if not isinstance(items, list) or len(items) > 50:
         raise ValueError('种子库返回列表无效')
@@ -77,6 +83,57 @@ def search_seeds(name='', *, opener=urllib.request.urlopen):
                 or not 1 <= len(item['name']) <= 10 or not isinstance(item.get('id'), str):
             raise ValueError('种子库返回条目无效')
     return items, bool(result.get('truncated'))
+
+
+def like_seed(identifier: str, *, client_id: str, unlike: bool = False, opener=urllib.request.urlopen) -> dict:
+    payload = {
+        'action': 'unlike' if unlike else 'like',
+        'id': identifier,
+        'clientId': client_id,
+    }
+    result = _request(payload=payload, opener=opener)
+    if result.get('id') != identifier:
+        raise ValueError('点赞返回的种子编号不一致')
+    return {
+        'id': identifier,
+        'likes': max(0, int(result.get('likes') or 0)),
+        'downloads': max(0, int(result.get('downloads') or 0)),
+        'liked': bool(result.get('liked', not unlike)),
+    }
+
+
+def load_seed_likes(path) -> tuple[str, set[str]]:
+    import secrets
+    from pathlib import Path
+    target = Path(path)
+    client_id = ''
+    liked: set[str] = set()
+    try:
+        data = json.loads(target.read_text(encoding='utf-8'))
+        if isinstance(data, dict):
+            raw_cid = data.get('client_id', '')
+            if isinstance(raw_cid, str) and re.fullmatch(r'[0-9a-zA-Z_-]{8,64}', raw_cid):
+                client_id = raw_cid
+            raw_liked = data.get('liked_ids', [])
+            if isinstance(raw_liked, list):
+                liked = {str(x) for x in raw_liked if isinstance(x, str) and re.fullmatch(r'[0-9a-f]{24}', x)}
+    except Exception:
+        pass
+    if not client_id:
+        client_id = secrets.token_hex(12)
+        save_seed_likes(target, client_id, liked)
+    return client_id, liked
+
+
+def save_seed_likes(path, client_id: str, liked_ids: set[str]) -> None:
+    from pathlib import Path
+    try:
+        Path(path).write_text(
+            json.dumps({'client_id': client_id, 'liked_ids': sorted(liked_ids)}, ensure_ascii=False, indent=2),
+            encoding='utf-8',
+        )
+    except OSError:
+        pass
 
 
 def download_seed(identifier: str, *, opener=urllib.request.urlopen) -> str:

@@ -4,6 +4,7 @@ import threading
 import time
 from pathlib import Path
 
+import cv2
 import numpy as np
 from PIL import Image
 
@@ -15,6 +16,23 @@ from tasks.revive_4c import read_revive_dialog
 APP_DIR = Path(__file__).resolve().parent.parent
 TEMPLATES_DIR = APP_DIR / "templates"
 ROLE_SCREENSHOT = APP_DIR / "_role_screenshot.png"
+_4C_CV_CACHE: dict[str, np.ndarray] = {}
+
+
+def _load_4c_cv_template(path: Path) -> np.ndarray | None:
+    key = str(path)
+    cached = _4C_CV_CACHE.get(key)
+    if cached is not None:
+        return cached
+    if not path.is_file():
+        return None
+    data = np.fromfile(key, dtype=np.uint8)
+    if data.size == 0:
+        return None
+    im = cv2.imdecode(data, cv2.IMREAD_COLOR)
+    if im is not None:
+        _4C_CV_CACHE[key] = im
+    return im
 
 
 class Combat4CTask:
@@ -44,25 +62,46 @@ class Combat4CTask:
             )
             return
 
+        absorb_every = max(1, int(getattr(self, "absorb_4c_every", 1) or 1))
+        absorb_note = "不吸收声骸" if self.skip_4c_absorb else (
+            "每轮吸收声骸" if absorb_every == 1 else f"每 {absorb_every} 轮吸收一次声骸"
+        )
         self.log(
-            f"    4C刷取已开始：共 {cycle_count} 轮，当前技能键位 {skill_key}，"
+            f"    4C刷取已开始：共 {cycle_count} 轮（{absorb_note}），当前技能键位 {skill_key}，"
             f"大招键位 {ultimate_key}。"
         )
         try:
             if self.boss_challenge is not None and not self.boss_challenge.enter(self):
                 return
-            for cycle_index in range(1, cycle_count + 1):
+            wipe_retries = 0
+            cycle_index = 1
+            while cycle_index <= cycle_count:
                 if self.stop_event.is_set():
                     self.log("    收到停止信号，4C刷取已停止。")
                     return
                 self.log(f"    === 第 {cycle_index}/{cycle_count} 轮 ===")
                 self._4c_collected = False
+                self._4c_wipe_retry = False
+                should_absorb = (
+                    not self.skip_4c_absorb
+                    and (cycle_index % absorb_every == 0 or cycle_index == cycle_count)
+                )
+                self._4c_should_absorb = should_absorb
                 self._run_4c_battle(step, skill_key, ultimate_key, cycle_index)
                 if self.stop_event.is_set():
                     return
+                if getattr(self, "_4c_wipe_retry", False):
+                    wipe_retries += 1
+                    if wipe_retries > 3:
+                        raise TaskSafetyStop("4C连续团灭重试超过 3 次，已停止刷取，请检查阵容或排轴。")
+                    self.log(f"    第{cycle_index}轮发生团灭，已自动点击「重新挑战」满血重开（第 {wipe_retries}/3 次）。")
+                    continue
                 if self.skip_4c_absorb:
                     self.log(f"    第{cycle_index}轮：已跳过声骸吸收。")
+                elif not should_absorb:
+                    self.log(f"    第{cycle_index}轮：按设置每 {absorb_every} 轮吸收一次，本轮跳过吸收。")
                 elif not self._4c_collected:
+                    self._switch_to_slot_two_after_battle(cycle_index)
                     self._collect_4c_reward(cycle_index)
                 if self.stop_event.is_set():
                     return
@@ -75,6 +114,7 @@ class Combat4CTask:
                     self._restart_4c_challenge(cycle_index + 1)
                     if self.boss_challenge is not None:
                         self.boss_challenge.wait_for_battle(self)
+                cycle_index += 1
         finally:
             try:
                 self.controller.release_keys(("W", "A", "S", "D", "SPACE", "1", "2", "3", "4"))
@@ -89,6 +129,7 @@ class Combat4CTask:
         self._rotation_slot = None
         self._rotation_battle_finished = False
         self._combat_animation_until = 0.
+        self._last_slot_confirmed_at = 0.
         self._combat_input_cancel.clear()
         self._rotation_continuous_started = False
         last_header_check = 0.0
@@ -130,18 +171,31 @@ class Combat4CTask:
                 if checked is not None:
                     header_present = checked[0]
                     last_header_check = time.monotonic()
-                    if header_present is not None or now < self._combat_animation_until:
+                    if (header_present is not None or now < self._combat_animation_until
+                            or (unknown_since is not None and self._last_slot_confirmed_at >= unknown_since)):
                         unknown_since = None
                     if header_present:
                         boss_header_seen = True
                         self._combat_input_cancel.clear()
                     elif header_present is None or time.monotonic() < self._combat_animation_until:
-                        # Allow cutscenes, but never attack blindly until the round timeout.
+                        # Allow cutscenes / long burst animations (e.g. Aemeath/Linnae/Moning),
+                        # but never attack blindly until the round timeout.
                         if now >= self._combat_animation_until:
                             if unknown_since is None:
                                 unknown_since = now
-                            elif now - unknown_since >= 8.:
-                                raise TaskSafetyStop("连续 8 秒无法确认战斗界面，已停止4C，未判定击杀。")
+                            elif now - unknown_since >= 15.:
+                                native_slot = (
+                                    callable(getattr(type(self.controller), "active_character_slot", None))
+                                    and screenshot.is_file()
+                                    and self.controller.active_character_slot(screenshot) is not None
+                                )
+                                if native_slot:
+                                    unknown_since = None
+                                else:
+                                    if self.auto_4c_revive and step.text != "overworld" and self._try_recover_4c_defeat(screenshot):
+                                        self._4c_wipe_retry = True
+                                        return
+                                    raise TaskSafetyStop("连续 15 秒无法确认战斗界面，已停止4C，未判定击杀。")
                         self._combat_input_cancel.clear()
                     elif boss_header_seen:
                         self._combat_input_cancel.set()
@@ -207,13 +261,19 @@ class Combat4CTask:
         """Called with the monitor and attack worker paused. Only clean HUD frames count."""
         self._4c_collected = False
         def collect_visible():
-            if self.skip_4c_absorb or self.stop_event.is_set() or not screenshot.is_file():
+            if (
+                self.skip_4c_absorb
+                or not getattr(self, "_4c_should_absorb", True)
+                or self.stop_event.is_set()
+                or not screenshot.is_file()
+            ):
                 return False
             with Image.open(screenshot) as image:
                 scale = image.width / 1920
             prompt, name = self._find_4c_absorb_prompt(screenshot, scale, fast=True)
             if prompt is None or time.monotonic() >= deadline or self.stop_event.is_set():
                 return False
+            self._switch_to_slot_two_after_battle(cycle_index)
             self._4c_collected = self._absorb_4c_echo(screenshot, cycle_index, name)
             return self._4c_collected
 
@@ -221,6 +281,7 @@ class Combat4CTask:
             return True
         self.log("    首领血条消失，已暂停攻击，等待复核。")
         # First recheck without clicking. One lock attempt, then multiple fresh frames.
+        confirm_started = time.time()
         checks = (self.OVERWORLD_EMPTY_HEALTH_CONFIRMATIONS if overworld else self.EMPTY_HEALTH_CONFIRMATIONS) - 1
         for index in range(1, checks + 1):
             if self.stop_event.is_set() or time.monotonic() >= deadline:
@@ -232,8 +293,17 @@ class Combat4CTask:
             if self.stop_event.is_set() or time.monotonic() >= deadline:
                 return False
             state = self._inspect_4c_battle_state(screenshot, cycle_index, index)
-            if state is False and time.monotonic() >= self._combat_animation_until and collect_visible():
-                return True
+            if state is False and time.monotonic() >= self._combat_animation_until:
+                if collect_visible():
+                    return True
+                if (
+                    not overworld
+                    and screenshot.is_file()
+                    and screenshot.stat().st_mtime >= confirm_started
+                    and self._4c_reward_objective_present(screenshot)
+                ):
+                    self.log("    检测到左侧「领取奖励」目标，立即确认首领已击败。")
+                    return True
             if state is not False or time.monotonic() < self._combat_animation_until:
                 self.log("    战斗信号恢复，继续原排轴。" if state else "    画面不完整，取消本次击杀判定。")
                 return False
@@ -267,6 +337,70 @@ class Combat4CTask:
             region=(round(width * .40), titlebar, round(width * .64), titlebar + round(70 * scale)),
             scales=[scale, scale * .96, scale * 1.04], screenshot=screenshot,
         ) is not None
+
+    def _try_recover_4c_defeat(self, screenshot: Path) -> bool:
+        """If the domain defeat screen ('挑战失败' + '重新挑战') is visible, click '重新挑战' to retry."""
+        if not screenshot.is_file() or self.stop_event.is_set():
+            return False
+        try:
+            from windows_ocr import WindowsOcr
+            ocr = WindowsOcr()
+            lines = ocr.recognize(screenshot)
+            if hasattr(ocr, "close"):
+                ocr.close()
+        except Exception:
+            return False
+        saw_defeat = False
+        retry_pt: tuple[int, int] | None = None
+        for line in lines:
+            words = line.get("words") or []
+            txt = "".join(str(w.get("text", "")) for w in words).strip()
+            if "挑战失败" in txt:
+                saw_defeat = True
+            if "重新挑战" in txt and words:
+                xs = [float(w.get("x", 0)) for w in words]
+                ys = [float(w.get("y", 0)) for w in words]
+                ws = [float(w.get("width", 0)) for w in words]
+                hs = [float(w.get("height", 0)) for w in words]
+                cx = int(round((min(xs) + max(x + ww for x, ww in zip(xs, ws))) / 2.0))
+                cy = int(round((min(ys) + max(y + hh for y, hh in zip(ys, hs))) / 2.0))
+                retry_pt = (cx, cy)
+        if not (saw_defeat and retry_pt is not None):
+            return False
+        self.controller.release_keys()
+        self.controller.tap(*retry_pt)
+        self._sleep_interruptible(6.0)
+        return not self.stop_event.is_set()
+
+    def _4c_reward_objective_present(self, screenshot: Path) -> bool:
+        """Fast OpenCV check (<5ms) for the left-side '领取奖励' domain objective after boss kill."""
+        tmpl = _load_4c_cv_template(TEMPLATES_DIR / "4c" / "claim_reward_hint.png")
+        if tmpl is None or not screenshot.is_file():
+            return False
+        try:
+            data = np.fromfile(str(screenshot), dtype=np.uint8)
+            if data.size == 0:
+                return False
+            img = cv2.imdecode(data, cv2.IMREAD_COLOR)
+            if img is None:
+                return False
+        except OSError:
+            return False
+        h, w = img.shape[:2]
+        scale = w / 1920.0
+        roi = img[round(h * 0.18) : round(h * 0.36), 0 : round(w * 0.18)]
+        if roi.size == 0:
+            return False
+        th, tw = tmpl.shape[:2]
+        rtw = max(8, int(round(tw * scale)))
+        rth = max(8, int(round(th * scale)))
+        if rtw > roi.shape[1] or rth > roi.shape[0]:
+            return False
+        resized = tmpl if abs(scale - 1.0) < 0.01 else cv2.resize(
+            tmpl, (rtw, rth), interpolation=cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
+        )
+        res = cv2.matchTemplate(roi, resized, cv2.TM_CCOEFF_NORMED)
+        return float(res.max()) >= 0.85
 
     def _4c_fight_objective_present(self, screenshot: Path) -> bool:
         try:
@@ -417,6 +551,8 @@ class Combat4CTask:
                 if (self._read_rotation_slot(check_end=False) == slot and not self._rotation_battle_finished
                         and not self.stop_event.is_set()):
                     self._rotation_slot = slot
+                    self._last_slot_confirmed_at = time.monotonic()
+                    self._combat_animation_until = max(self._combat_animation_until, self._last_slot_confirmed_at + 2.5)
                     self.log(f"    已确认{SLOT_NAMES[slot]}上场，开始执行该角色模块。")
                     return attempt > 0
                 if self._rotation_battle_finished:
@@ -739,8 +875,134 @@ class Combat4CTask:
             scale = image.width / 1920
         return self._find_4c_absorb_prompt(screenshot, scale)
 
+    @staticmethod
+    def _find_4c_echo_hologram(screenshot: Path) -> tuple[int, int] | None:
+        """Detect the tall, bright 5-star golden Echo hologram in the upper/mid arena playfield.
+
+        Returns (cx, cy) in 1920x1080 coordinates, or None if no Echo hologram is visible.
+        Excludes dark brass floor strips (y > 580), the player's own torso box, and the blue reward orb.
+        """
+        if not screenshot.is_file():
+            return None
+        try:
+            data = np.fromfile(str(screenshot), dtype=np.uint8)
+            if data.size == 0:
+                return None
+            img = cv2.imdecode(data, cv2.IMREAD_COLOR)
+            if img is None:
+                return None
+        except OSError:
+            return None
+        if img.shape[1] != 1920 or img.shape[0] != 1080:
+            img = cv2.resize(img, (1920, 1080), interpolation=cv2.INTER_AREA)
+        hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+        # Upper/mid playfield ROI: strictly above floor trim (y<=580), exclude minimap & right party HUD
+        x0, y0, x1, y1 = 140, 60, 1730, 580
+        roi = hsv[y0:y1, x0:x1]
+        gold = (
+            (roi[:, :, 0] >= 15)
+            & (roi[:, :, 0] <= 32)
+            & (roi[:, :, 1] >= 90)
+            & (roi[:, :, 2] >= 205)
+        ).astype(np.uint8) * 255
+        # Mask out the character's own body column so golden outfits/weapons never self-track
+        gold[max(0, 410 - y0) :, max(0, 865 - x0) : max(0, 1055 - x0)] = 0
+        gold = cv2.morphologyEx(gold, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+        gold = cv2.morphologyEx(gold, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+
+        num, _, stats, centroids = cv2.connectedComponentsWithStats(gold)
+        blobs: list[tuple[int, int, int]] = []
+        for i in range(1, num):
+            area = int(stats[i, cv2.CC_STAT_AREA])
+            h = int(stats[i, cv2.CC_STAT_HEIGHT])
+            if area >= 350 and h >= 42:
+                cx = int(round(centroids[i][0])) + x0
+                cy = int(round(centroids[i][1])) + y0
+                blobs.append((area, cx, cy))
+        if not blobs:
+            return None
+        # Merge vertically aligned pieces of the same tall Echo hologram (within 160px horizontally)
+        blobs.sort(reverse=True)
+        best_cluster_area = 0
+        best_pt: tuple[int, int] | None = None
+        used = [False] * len(blobs)
+        for i, (a0, x_i, y_i) in enumerate(blobs):
+            if used[i]:
+                continue
+            used[i] = True
+            total_a = a0
+            wx = a0 * x_i
+            wy = a0 * y_i
+            for j in range(i + 1, len(blobs)):
+                if used[j]:
+                    continue
+                aj, xj, yj = blobs[j]
+                if abs(xj - x_i) <= 160:
+                    used[j] = True
+                    total_a += aj
+                    wx += aj * xj
+                    wy += aj * yj
+            if total_a >= 750 and total_a > best_cluster_area:
+                best_cluster_area = total_a
+                best_pt = (int(round(wx / total_a)), int(round(wy / total_a)))
+        return best_pt
+
+    def _press_move_4c(self, key: str, duration_ms: int) -> None:
+        if callable(getattr(type(self.controller), "press_keys_cancelable", None)):
+            self.controller.press_keys_cancelable((key,), duration_ms, self.stop_event)
+        else:
+            self.controller.press_keys((key,), duration_ms)
+
+    def _approach_4c_echo_hologram(self, screenshot: Path, cycle_index: int, first_pt: tuple[int, int]) -> bool:
+        """Steer camera toward the glowing golden Echo hologram and walk in until [F] 吸收 appears."""
+        self.log(f"    第{cycle_index}轮：视觉锁定金色声骸光团 {first_pt}，自动转向走近吸收。")
+        echo_pt: tuple[int, int] | None = first_pt
+        missing = 0
+        walk_steps = 0
+        deadline = time.monotonic() + 14.0
+        for _ in range(18):
+            if self.stop_event.is_set() or time.monotonic() >= deadline:
+                return False
+            prompt, name = self._capture_4c_absorb_prompt(screenshot)
+            if prompt is not None:
+                return self._absorb_4c_echo(screenshot, cycle_index, name)
+            if walk_steps > 0:
+                echo_pt = self._find_4c_echo_hologram(screenshot)
+            if echo_pt is None:
+                missing += 1
+                if missing >= 3:
+                    return False
+                # Small forward nudge in case we stepped right next to/under the hologram
+                self._press_move_4c("W", 220)
+                walk_steps += 1
+                continue
+            missing = 0
+            ex, _ = echo_pt
+            err = ex - 960
+            if abs(err) > 95:
+                dx = max(-300, min(300, int(err * 0.34)))
+                self.controller.move_mouse_relative(dx, 0)
+                self._sleep_interruptible(0.14)
+                walk_steps += 1
+                continue
+            self._press_move_4c("W", 260)
+            walk_steps += 1
+        return False
+
+    def _switch_to_slot_two_after_battle(self, cycle_index: int) -> None:
+        if self.stop_event.is_set():
+            return
+        self.controller.release_keys(("W", "A", "S", "D", "SPACE", "1", "2", "3", "4"))
+        self.log(f"    第{cycle_index}轮：战斗结束，切换到二号位后再吸收声骸。")
+        self.controller.press_key("2", 80)
+        self._sleep_interruptible(0.25)
+
     def _collect_4c_reward(self, cycle_index: int) -> bool:
         screenshot = APP_DIR / "_runtime_screenshot.png"
+        collect_started = time.time()
+        def _fresh_frame() -> bool:
+            return screenshot.is_file() and screenshot.stat().st_mtime >= collect_started
+
         try:
             settle_until = time.monotonic() + 2.5
             while not self.stop_event.is_set():
@@ -753,9 +1015,40 @@ class Combat4CTask:
 
             if self.stop_event.is_set():
                 return False
-            self.log(f"    第{cycle_index}轮：未见吸收提示，回正视角，先向后、再向前查找声骸。")
+            self.log(f"    第{cycle_index}轮：未见吸收提示，回正视角并查找金色声骸光团。")
             self.controller.middle_click()
             self._sleep_interruptible(.2)
+
+            homing_attempts = 0
+            # 1. Immediate visual lock on any golden Echo hologram currently in view (right where boss died!)
+            if not self.stop_event.is_set() and _fresh_frame():
+                echo_pt = self._find_4c_echo_hologram(screenshot)
+                if echo_pt is not None:
+                    homing_attempts += 1
+                    if self._approach_4c_echo_hologram(screenshot, cycle_index, echo_pt):
+                        return True
+
+            # 2. Immediate 360-degree visual camera sweep right at the kill site (takes ~2s, spots Echo behind/beside!)
+            if not self.stop_event.is_set() and _fresh_frame() and homing_attempts == 0:
+                for _ in range(6):
+                    if self.stop_event.is_set():
+                        return False
+                    self.controller.move_mouse_relative(420, 0)
+                    self._sleep_interruptible(0.16)
+                    prompt, name = self._capture_4c_absorb_prompt(screenshot)
+                    if prompt is not None:
+                        return self._absorb_4c_echo(screenshot, cycle_index, name)
+                    echo_pt = self._find_4c_echo_hologram(screenshot)
+                    if echo_pt is not None:
+                        homing_attempts += 1
+                        if self._approach_4c_echo_hologram(screenshot, cycle_index, echo_pt):
+                            return True
+                        break
+                if not self.stop_event.is_set() and homing_attempts == 0:
+                    self.controller.middle_click()
+                    self._sleep_interruptible(0.15)
+
+            # 3. Classic Sx5 -> Wx15 fallback sweep (also upgrades to visual homing if gold Echo enters view)
             for key, steps in (("S", 5), ("W", 15)):
                 for segment in range(steps + 1):
                     if self.stop_event.is_set():
@@ -763,12 +1056,15 @@ class Combat4CTask:
                     prompt, name = self._capture_4c_absorb_prompt(screenshot)
                     if prompt is not None:
                         return self._absorb_4c_echo(screenshot, cycle_index, name)
+                    if homing_attempts < 2 and _fresh_frame():
+                        echo_pt = self._find_4c_echo_hologram(screenshot)
+                        if echo_pt is not None:
+                            homing_attempts += 1
+                            if self._approach_4c_echo_hologram(screenshot, cycle_index, echo_pt):
+                                return True
                     if segment == steps or self.stop_event.is_set():
                         break
-                    if callable(getattr(type(self.controller), "press_keys_cancelable", None)):
-                        self.controller.press_keys_cancelable((key,), 200, self.stop_event)
-                    else:
-                        self.controller.press_keys((key,), 200)
+                    self._press_move_4c(key, 200)
 
             if not self.stop_event.is_set():
                 self.log(f"    第{cycle_index}轮未确认有可吸收声骸，继续刷取。")
@@ -777,7 +1073,7 @@ class Combat4CTask:
             self.controller.release_keys()
 
     def _absorb_4c_echo(self, screenshot, cycle_index, name):
-        for attempt in range(1, 3):
+        for attempt in range(1, 4):
             if self.stop_event.is_set():
                 return False
             self.controller.release_keys()
@@ -801,6 +1097,12 @@ class Combat4CTask:
                 if reward_title is not None:
                     self.controller.press_key("ESC", 70)
                     self._sleep_interruptible(.25)
+                    # If [F] prompt is still present (e.g. stacked with 领取奖励), scroll wheel to switch to 吸收!
+                    if prompt is not None and hasattr(self.controller, "wheel_at"):
+                        self.log("    F 打开了领取奖励窗口，已关闭并滚轮切换至「吸收」重试。")
+                        self.controller.wheel_at(round(width * 0.5), round(height * 0.5), -1)
+                        self._sleep_interruptible(.20)
+                        break
                     self.log("    F 打开了领取奖励窗口，已关闭，未记为声骸吸收。")
                     return False
                 absent = absent+1 if prompt is None else 0
@@ -809,52 +1111,95 @@ class Combat4CTask:
                     return True
             if prompt is None:
                 break
-        raise RuntimeError("未确认吸收交互生效，已停止刷取。")
+        self.log(f"    第{cycle_index}轮未能确认吸收交互生效，跳过本轮吸收并继续刷取。")
+        return False
 
     def _find_4c_absorb_prompt(self, screenshot: Path, scale: float, *, fast: bool = False):
+        from image_matcher import MatchResult
+
         best = None
         best_name = ""
-        with Image.open(screenshot) as captured:
-            width, height = captured.size
-        prompt_region = (
-            round(width * 0.42),
-            round(height * 0.22),
-            round(width * 0.96),
-            round(height * 0.86),
-        )
+        # Ultra-fast grayscale OpenCV path (<40ms vs ~2000ms for PIL matcher)
+        img_gray = None
+        if screenshot.is_file():
+            try:
+                data = np.fromfile(str(screenshot), dtype=np.uint8)
+                if data.size > 0:
+                    img_gray = cv2.imdecode(data, cv2.IMREAD_GRAYSCALE)
+            except OSError:
+                img_gray = None
+        if img_gray is None:
+            return None, ""
+        height, width = img_gray.shape[:2]
+        # [F] interaction prompts appear in the right-middle band (x=54..90%, y=34..72%)
+        rx1, ry1 = round(width * 0.54), round(height * 0.34)
+        rx2, ry2 = round(width * 0.90), round(height * 0.72)
+        roi = img_gray[ry1:ry2, rx1:rx2]
+        if roi.size == 0:
+            return None, ""
+
         scales = []
-        candidates = ((scale, scale * 0.97, scale * 1.03) if fast else
-                      (scale, scale * 0.94, scale * 0.97, scale * 1.03, scale * 1.06, scale * 0.88, scale * 1.12))
+        candidates = (scale,) if fast else (scale, scale * 0.97, scale * 1.03)
         for candidate in candidates:
             if candidate > 0.2 and all(abs(candidate - known) > 0.01 for known in scales):
                 scales.append(candidate)
+
+        tmpl_root = getattr(self.matcher, "templates_dir", None)
+        if not isinstance(tmpl_root, Path):
+            tmpl_root = TEMPLATES_DIR / "4c"
+
         for template_name in self.ABSORB_PROMPT_TEMPLATES:
+            tmpl_bgr = _load_4c_cv_template(tmpl_root / template_name)
+            if tmpl_bgr is None:
+                tmpl_bgr = _load_4c_cv_template(TEMPLATES_DIR / "4c" / template_name)
+            if tmpl_bgr is None:
+                continue
+            tmpl_full = cv2.cvtColor(tmpl_bgr, cv2.COLOR_BGR2GRAY)
             text_crop = self.ABSORB_TEXT_CROPS[template_name]
-            key_crop = (17, 28, 46, 58) if template_name.endswith('_dark.png') else (11, 15, 42, 45)
+            if template_name.endswith('_v4.png'):
+                key_crop = (13, 16, 41, 44)
+            elif template_name.endswith('_dark.png'):
+                key_crop = (17, 28, 46, 58)
+            else:
+                key_crop = (11, 15, 42, 45)
+            txt_tmpl = tmpl_full[text_crop[1] : text_crop[3], text_crop[0] : text_crop[2]]
+            key_tmpl = tmpl_full[key_crop[1] : key_crop[3], key_crop[0] : key_crop[2]]
+            if txt_tmpl.size == 0 or key_tmpl.size == 0:
+                continue
             for candidate_scale in scales:
-                try:
-                    match = self.matcher.find_fast(
-                        screenshot,
-                        template_name,
-                        threshold=0.80,
-                        scale=candidate_scale,
-                        region=prompt_region,
-                        template_crop=text_crop,
-                    )
-                    # An absorb label alone may be another item in the prompt list.
-                    # Match the F key immediately to the left on the same row.
-                    left = match.x + round((key_crop[0]-text_crop[0])*candidate_scale)
-                    top = match.y + round((key_crop[1]-text_crop[1])*candidate_scale)
-                    margin = max(3, round(7*candidate_scale))
-                    self.matcher.find_fast(
-                        screenshot, template_name, threshold=.76, scale=candidate_scale,
-                        region=(left-margin, top-margin,
-                                left+round((key_crop[2]-key_crop[0])*candidate_scale)+margin,
-                                top+round((key_crop[3]-key_crop[1])*candidate_scale)+margin),
-                        template_crop=key_crop,
-                    )
-                except Exception:
+                tw = max(4, int(round(txt_tmpl.shape[1] * candidate_scale)))
+                th = max(4, int(round(txt_tmpl.shape[0] * candidate_scale)))
+                if tw > roi.shape[1] or th > roi.shape[0]:
                     continue
+                r_txt = txt_tmpl if abs(candidate_scale - 1.0) < 0.01 else cv2.resize(
+                    txt_tmpl, (tw, th), interpolation=cv2.INTER_AREA if candidate_scale < 1.0 else cv2.INTER_LINEAR
+                )
+                res = cv2.matchTemplate(roi, r_txt, cv2.TM_CCOEFF_NORMED)
+                _, max_val, _, max_loc = cv2.minMaxLoc(res)
+                if float(max_val) < 0.80:
+                    continue
+                mx = rx1 + int(max_loc[0])
+                my = ry1 + int(max_loc[1])
+                # Verify the [F] keycap immediately to the left on the same row
+                kw = max(4, int(round(key_tmpl.shape[1] * candidate_scale)))
+                kh = max(4, int(round(key_tmpl.shape[0] * candidate_scale)))
+                left = mx + round((key_crop[0] - text_crop[0]) * candidate_scale)
+                top = my + round((key_crop[1] - text_crop[1]) * candidate_scale)
+                margin = max(3, round(7 * candidate_scale))
+                kx1 = max(0, left - margin)
+                ky1 = max(0, top - margin)
+                kx2 = min(width, left + kw + margin)
+                ky2 = min(height, top + kh + margin)
+                k_roi = img_gray[ky1:ky2, kx1:kx2]
+                if k_roi.shape[1] < kw or k_roi.shape[0] < kh:
+                    continue
+                r_key = key_tmpl if abs(candidate_scale - 1.0) < 0.01 else cv2.resize(
+                    key_tmpl, (kw, kh), interpolation=cv2.INTER_AREA if candidate_scale < 1.0 else cv2.INTER_LINEAR
+                )
+                k_res = cv2.matchTemplate(k_roi, r_key, cv2.TM_CCOEFF_NORMED)
+                if float(k_res.max()) < 0.76:
+                    continue
+                match = MatchResult(x=mx, y=my, width=tw, height=th, score=round(float(max_val), 4))
                 if best is None or match.score > best.score:
                     best = match
                     best_name = template_name
@@ -872,7 +1217,8 @@ class Combat4CTask:
             return
         probe = Step(
             action="tap_image",
-            template="restart_challenge.png",
+            template="restart_challenge_v4.png",
+            templates=["restart_challenge_v4.png", "restart_challenge.png"],
             threshold=0.75,
             timeout=10.0,
             offset_x=0,

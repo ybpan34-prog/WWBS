@@ -51,7 +51,16 @@ from local_settings import (apply_import, bootstrap_own_settings, default_search
                             snapshot_settings, describe_import, save_import_receipt, verify_import_receipt, changed_settings, excluded_settings_source)
 from combat_rotation import ACTION_SPECS, COMBAT_MODES, SLOT_NAMES, SWITCH_ACTIONS, active_modules, default_store, load_store, new_module, save_store, validate_store
 from combat_seed import decode_seed, export_seed, import_seed
-from seed_library import MAX_AUTHOR_LENGTH, download_seed, normalize_author, search_seeds, upload_seed
+from seed_library import (
+    MAX_AUTHOR_LENGTH,
+    download_seed,
+    like_seed,
+    load_seed_likes,
+    normalize_author,
+    save_seed_likes,
+    search_seeds,
+    upload_seed,
+)
 from rain_effect import RAIN_MODES, RAIN_LEVELS, RAIN_STRENGTHS, load_rain_settings, normalize_rain_settings
 from rain_overlay import DesktopRain
 from rain_music import RainMusic
@@ -4237,65 +4246,208 @@ class App:
 
     def _rotation_online_seed_library(self):
         dialog, body, cards = self._rotation_seed_window(
-            '在线种子库', '最新公开种子按上传时间排列。点击卡片上的按钮下载，新增带“（导入）”的预设。', cards=True)
+            '在线种子库', '最新公开种子按上传时间排列，支持按名称、作者或点击角色头像筛选。点击下载导入预设，也可点赞支持作者。', cards=True)
         name = StringVar(value='')
+        author_query = StringVar(value='')
         status = StringVar(value='正在加载最新上传的种子…')
         Label(cards, textvariable=status, bg=COLORS['panel_alt'], fg=COLORS['muted'],
               wraplength=380, pady=30).pack(fill=X)
+
+        likes_path = USER_SETTINGS_DIR / 'seed-likes.json'
+        client_id, liked_ids = load_seed_likes(likes_path)
+        all_items: list[dict] = []
+        last_truncated = False
+        selected_chars: list[str] = []
+
         row = Frame(body, bg=COLORS['panel'])
         row.pack(fill=X, pady=(10, 0))
         Label(row, text='种子名称', bg=COLORS['panel']).pack(side=LEFT)
-        entry = self._rounded_entry(row, textvariable=name)
-        entry.pack(side=LEFT, fill=X, expand=True, padx=8)
+        entry = self._rounded_entry(row, textvariable=name, width=14)
+        entry.pack(side=LEFT, fill=X, expand=True, padx=(6, 10))
         entry.configure(validate='key', validatecommand=(dialog.register(lambda value: len(value) <= 10), '%P'))
-        def display(result):
-            items, truncated = result
+        Label(row, text='作者', bg=COLORS['panel']).pack(side=LEFT)
+        author_entry = self._rounded_entry(row, textvariable=author_query, width=12)
+        author_entry.pack(side=LEFT, fill=X, expand=True, padx=(6, 8))
+        author_entry.configure(
+            validate='key',
+            validatecommand=(dialog.register(lambda value: len(value) <= MAX_AUTHOR_LENGTH), '%P'),
+        )
+
+        char_bar = Frame(body, bg=COLORS['panel'])
+        char_bar.pack(fill=X, pady=(8, 0))
+        Label(char_bar, text='角色筛选', bg=COLORS['panel'], fg=COLORS['muted']).pack(side=LEFT, padx=(0, 6))
+        char_chips = Frame(char_bar, bg=COLORS['panel'])
+        char_chips.pack(side=LEFT, fill=X, expand=True)
+
+        def _toggle_char(char_name: str):
+            if char_name in selected_chars:
+                selected_chars.remove(char_name)
+            else:
+                if len(selected_chars) >= 3:
+                    selected_chars.pop(0)
+                selected_chars.append(char_name)
+            render_cards()
+
+        def _clear_chars():
+            if selected_chars:
+                selected_chars.clear()
+                render_cards()
+
+        def render_char_bar():
+            for child in char_chips.winfo_children():
+                child.destroy()
+            seen_chars: list[str] = []
+            for item in all_items:
+                for ch in rotation_characters(item['name']):
+                    if ch not in seen_chars:
+                        seen_chars.append(ch)
+            for ch in selected_chars:
+                if ch not in seen_chars:
+                    seen_chars.insert(0, ch)
+            if not seen_chars:
+                Label(char_chips, text='加载后可点击角色头像筛选', bg=COLORS['panel'],
+                      fg=COLORS['muted'], font=(FONT_FAMILY, 9)).pack(side=LEFT)
+                return
+            if selected_chars:
+                self._ui_button(char_chips, text='全部', width=5, command=_clear_chars).pack(side=LEFT, padx=(0, 6))
+            for ch in seen_chars[:16]:
+                photo = self._rotation_portrait_photo(ch, 26)
+                active = ch in selected_chars
+                if photo is not None:
+                    chip = Label(
+                        char_chips,
+                        image=photo,
+                        bg=COLORS['primary'] if active else COLORS['panel'],
+                        bd=2 if active else 1,
+                        relief='solid' if active else 'flat',
+                        cursor='hand2',
+                    )
+                    chip.bind('<Button-1>', lambda _e, cname=ch: _toggle_char(cname))
+                    chip.pack(side=LEFT, padx=(0, 4))
+
+        def _card_details_text(item: dict) -> str:
+            try:
+                uploaded = datetime.fromisoformat(item.get('created', '').replace('Z', '+00:00'))
+                uploaded = uploaded.astimezone().strftime('%Y-%m-%d %H:%M')
+            except (ValueError, TypeError, AttributeError):
+                uploaded = '时间未知'
+            author = item.get('author')
+            signature = f'作者：{author}  ·  ' if isinstance(author, str) and author else ''
+            downloads = max(0, int(item.get('downloads') or 0))
+            return f'{signature}{item.get("modules", "?")} 个模块  ·  下载 {downloads}  ·  上传于 {uploaded}'
+
+        def _like_button_text(item: dict) -> str:
+            likes = max(0, int(item.get('likes') or 0))
+            heart = '♥' if item['id'] in liked_ids else '♡'
+            return f'{heart} {likes}'
+
+        def render_cards():
+            render_char_bar()
+            if selected_chars:
+                filtered = [
+                    it for it in all_items
+                    if all(ch in rotation_characters(it['name']) for ch in selected_chars)
+                ]
+            else:
+                filtered = list(all_items)
             for child in cards.winfo_children():
                 child.destroy()
-            for item in items:
+            for item in filtered:
                 shell, content = self._rounded_panel(cards, padding=14, color=COLORS['panel'],
                                                       outer_color=COLORS['panel_alt'])
                 shell.pack(fill=X, pady=(0, 10))
                 self._ui_button(content, text='下载并导入', width=13, style='Primary.TButton',
-                                command=lambda record=item: download(record)).pack(side=RIGHT, padx=(12, 0))
-                if rotation_characters(item['name']):
-                    self._rotation_portrait_row(content, item['name'], COLORS['panel'], size=34).pack(
-                        side=RIGHT, padx=(10, 0))
+                                command=lambda record=item: download(record)).pack(side=RIGHT, padx=(8, 0))
+                like_btn = self._ui_button(content, text=_like_button_text(item), width=7,
+                                           command=lambda record=item: toggle_like(record))
+                like_btn.pack(side=RIGHT, padx=(8, 0))
+                item['_like_btn'] = like_btn
+                chars = rotation_characters(item['name'])
+                if chars:
+                    portrait_row = self._rotation_portrait_row(content, item['name'], COLORS['panel'], size=34)
+                    portrait_row.pack(side=RIGHT, padx=(10, 0))
+                    for ch_name, icon_widget in zip(chars, portrait_row.winfo_children()):
+                        icon_widget.configure(cursor='hand2')
+                        icon_widget.bind('<Button-1>', lambda _e, cname=ch_name: _toggle_char(cname))
                 info = Frame(content, bg=COLORS['panel'])
                 info.pack(side=LEFT, fill=X, expand=True)
                 title = Label(info, text=item['name'], font=(FONT_FAMILY, 12, 'bold'),
                               anchor='w', justify=LEFT, bg=COLORS['panel'], fg=COLORS['text'])
                 title.pack(fill=X)
                 title.bind('<Configure>', lambda event, label=title: label.configure(wraplength=max(80, event.width-4)))
-                try:
-                    uploaded = datetime.fromisoformat(item.get('created', '').replace('Z', '+00:00'))
-                    uploaded = uploaded.astimezone().strftime('%Y-%m-%d %H:%M')
-                except (ValueError, TypeError, AttributeError):
-                    uploaded = '时间未知'
-                author = item.get('author')
-                signature = f'作者：{author}  ·  ' if isinstance(author, str) and author else ''
-                details = Label(info, text=f'{signature}{item.get("modules", "?")} 个模块  ·  上传于 {uploaded}',
+                details = Label(info, text=_card_details_text(item),
                                 bg=COLORS['panel'], fg=COLORS['muted'], anchor='w', justify=LEFT)
                 details.pack(fill=X, pady=(6, 0))
                 details.bind('<Configure>', lambda event, label=details: label.configure(wraplength=max(80, event.width-4)))
+                item['_details_label'] = details
                 self._bind_mousewheel_tree(shell, cards._seed_canvas)
             cards._seed_canvas.yview_moveto(0)
-            if items:
-                status.set(f'最新上传 · {len(items)}个种子'+('；可按名称搜索更多。' if truncated else ''))
+            if filtered:
+                filter_note = f'（已筛选：{" + ".join(selected_chars)}）' if selected_chars else ''
+                status.set(f'最新上传 · {len(filtered)}个种子{filter_note}' + ('；可按名称或作者搜索更多。' if last_truncated else ''))
             else:
-                status.set('没有找到这个名称。' if name.get().strip() else '暂时还没有公开种子，可稍后点击搜索刷新。')
+                if selected_chars:
+                    status.set(f'当前列表中没有包含「{" + ".join(selected_chars)}」的种子。')
+                elif name.get().strip() or author_query.get().strip():
+                    status.set('没有找到符合条件的种子。')
+                else:
+                    status.set('暂时还没有公开种子，可稍后点击搜索刷新。')
                 Label(cards, textvariable=status, bg=COLORS['panel_alt'], fg=COLORS['muted'],
                       wraplength=380, pady=30).pack(fill=X)
+
+        def display(result):
+            nonlocal all_items, last_truncated
+            items, truncated = result
+            all_items = [dict(it) for it in items]
+            last_truncated = bool(truncated)
+            render_cards()
+
         def search():
             query = name.get()
-            self._seed_library_job(dialog, status, lambda: search_seeds(query), display)
+            author_text = author_query.get().strip()
+            if author_text:
+                work = lambda: search_seeds(query, author=author_text)
+            else:
+                work = lambda: search_seeds(query)
+            self._seed_library_job(dialog, status, work, display)
+
         self._ui_button(row, text='搜索', command=search).pack(side=RIGHT)
         self._reserve_row_controls(row, entry)
         entry.bind('<Return>', lambda _event: search())
+        author_entry.bind('<Return>', lambda _event: search())
         hint = Label(body, textvariable=status, bg=COLORS['panel'], fg=COLORS['muted'], justify=LEFT)
         hint.pack(fill=X, pady=10)
         hint.bind('<Configure>', lambda event: hint.configure(wraplength=max(160, event.width-4)))
-        def import_downloaded(seed):
+
+        def toggle_like(item):
+            if getattr(dialog, '_seed_job_running', False):
+                return
+            identity = item['id']
+            currently_liked = identity in liked_ids
+
+            def on_liked(res):
+                item['likes'] = res['likes']
+                item['downloads'] = res.get('downloads', item.get('downloads', 0))
+                if res.get('liked'):
+                    liked_ids.add(identity)
+                else:
+                    liked_ids.discard(identity)
+                save_seed_likes(likes_path, client_id, liked_ids)
+                btn = item.get('_like_btn')
+                if btn is not None and btn.winfo_exists():
+                    btn.configure(text=_like_button_text(item))
+                lbl = item.get('_details_label')
+                if lbl is not None and lbl.winfo_exists():
+                    lbl.configure(text=_card_details_text(item))
+                status.set('已点赞支持作者！' if res.get('liked') else '已取消点赞。')
+
+            self._seed_library_job(
+                dialog, status,
+                lambda: like_seed(identity, client_id=client_id, unlike=currently_liked),
+                on_liked,
+            )
+
+        def import_downloaded(seed, item=None):
             if not self._rotation_save():
                 status.set('当前预设未保存，下载未导入。')
                 return
@@ -4311,12 +4463,23 @@ class App:
             self.rotation_choice.set(preset['name'])
             self._rotation_refresh_picker()
             self._rotation_rebuild_cards()
+            if item is not None:
+                item['downloads'] = max(0, int(item.get('downloads') or 0)) + 1
+                lbl = item.get('_details_label')
+                if lbl is not None and lbl.winfo_exists():
+                    lbl.configure(text=_card_details_text(item))
             status.set(f'已下载并新增：{preset["name"]}')
+
         def download(item):
             if getattr(dialog, '_seed_job_running', False):
                 return
             identity = item['id']
-            self._seed_library_job(dialog, status, lambda: download_seed(identity), import_downloaded)
+            self._seed_library_job(
+                dialog, status,
+                lambda: download_seed(identity),
+                lambda seed, rec=item: import_downloaded(seed, rec),
+            )
+
         footer = Frame(body, bg=COLORS['panel'])
         footer.pack(fill=X)
         self._ui_button(footer, text='关闭', command=dialog.destroy).pack(side=RIGHT)

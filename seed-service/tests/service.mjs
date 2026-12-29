@@ -128,3 +128,27 @@ test('Browse and name search return the latest 50 across all pages before trunca
     assert.ok(result.items.every(item=>item.seed===undefined));
   }
 });
+
+test('Author search, download counter, and per-client like/unlike work cleanly',async()=>{
+  const store=new Store();
+  const up1=await (await handle(request('POST','',{seed:fixtures[0].seed,author:'屑饼干吃腻了'}),store)).json();
+  const authorHit=await (await handle(request('GET','?author='+encodeURIComponent('饼干')),store)).json();
+  assert.equal(authorHit.items.length,1);
+  assert.equal(authorHit.items[0].downloads,0);
+  assert.equal(authorHit.items[0].likes,0);
+  const authorMiss=await (await handle(request('GET','?author='+encodeURIComponent('不存在')),store)).json();
+  assert.equal(authorMiss.items.length,0);
+  const dl1=await (await handle(request('GET','?id='+up1.item.id),store)).json();
+  assert.equal(dl1.item.downloads,1);
+  const like1=await (await handle(request('POST','',{action:'like',id:up1.item.id,clientId:'client_12345678'}),store)).json();
+  assert.equal(like1.likes,1);
+  assert.equal(like1.liked,true);
+  const likeDup=await (await handle(request('POST','',{action:'like',id:up1.item.id,clientId:'client_12345678'}),store)).json();
+  assert.equal(likeDup.likes,1);
+  const unlike1=await (await handle(request('POST','',{action:'unlike',id:up1.item.id,clientId:'client_12345678'}),store)).json();
+  assert.equal(unlike1.likes,0);
+  assert.equal(unlike1.liked,false);
+  const listed=await (await handle(request('GET',''),store)).json();
+  assert.equal(listed.items[0].downloads,1);
+  assert.equal(listed.items[0].likes,0);
+});

@@ -26,6 +26,7 @@ DAILY_REWARD_ORB_MIN_CONFIDENCE = 0.45
 # “一键日常”无音区使用精确名称匹配。相似名称必须各自对应独立模板，
 # 避免滑动列表时误点相邻条目；新增紧凑标题模板的按钮位置会略低。
 DAILY_ZONE_TEMPLATES = {
+    "无法地带无音区": "zone_wufa_didai.png",
     "沉心域无音区": "zone_chenxin_yu.png",
     "烬心域无音区": "zone_jinxin_yu.png",
     "方擎西峰无音区": "zone_fangqing_xifeng.png",
@@ -49,7 +50,11 @@ DAILY_ZONE_TEMPLATES = {
     "无光之森无音区": "zone_wuguang_zhisen.png",
 }
 DAILY_ZONE_NAMES = tuple(DAILY_ZONE_TEMPLATES)
-DAILY_ZONE_BUTTON_Y_OFFSETS = {"zone_chenxin_yu.png": 37, "zone_jinxin_yu.png": 37}
+DAILY_ZONE_BUTTON_Y_OFFSETS = {
+    "zone_wufa_didai.png": 37,
+    "zone_chenxin_yu.png": 37,
+    "zone_jinxin_yu.png": 37,
+}
 
 
 class OtherTask:
@@ -1227,7 +1232,16 @@ class OtherTask:
     def _daily_marker_confirms_reward(score, direction):
         return score >= .90 or direction in ('left', 'right', 'up', 'down')
 
+    def _switch_to_slot_two_for_reward(self, cycle_index: int) -> None:
+        if self.stop_event.is_set():
+            return
+        self.controller.release_keys(("W", "A", "S", "D", "SPACE", "1", "2", "3", "4"))
+        self.log(f"    第{cycle_index}轮：战斗结束，切换到二号位后再领取奖励。")
+        self.controller.press_key("2", 80)
+        self._sleep_interruptible(0.25)
+
     def _collect_daily_reward_in_stages(self, cycle_index: int) -> bool:
+        self._switch_to_slot_two_for_reward(cycle_index)
         screenshot = APP_DIR / "_runtime_screenshot.png"
         started = time.monotonic()
         deadline = started + REWARD_SEARCH_SECONDS
@@ -1350,6 +1364,7 @@ class OtherTask:
         raise RuntimeError("奖励阶段未找到可领取的光球，已停止。")
 
     def _collect_daily_reward(self, cycle_index: int, *, claim_dialog=None, claim_reward=None) -> bool:
+        self._switch_to_slot_two_for_reward(cycle_index)
         detect_dialog = claim_dialog or self._daily_reward_dialog_present
         claim = claim_reward or self._claim_daily_double_reward
         wait_dialog = (lambda: self._wait_daily_reward_dialog(claim_dialog=detect_dialog)

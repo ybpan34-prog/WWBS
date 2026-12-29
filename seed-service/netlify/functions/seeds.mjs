@@ -13,6 +13,32 @@ export async function handle(request, store) {
       const text=await request.text();
       if(Buffer.byteLength(text)>32768)return response({error:'上传内容过大'},413);
       const data=JSON.parse(text);
+      if(data?.action==='like'||data?.action==='unlike') {
+        const id=String(data?.id||'');
+        const clientId=String(data?.clientId||'');
+        if(!/^[0-9a-f]{24}$/.test(id))return response({error:'种子编号无效'},400);
+        if(!/^[0-9a-zA-Z_-]{8,64}$/.test(clientId))return response({error:'客户端标识无效'},400);
+        const existing=await store.get('records/'+id,{type:'json'});
+        if(!existing)return response({error:'未找到该种子'},404);
+        const likeKey=`likes/${id}/${clientId}`;
+        const prevLike=await store.get(likeKey,{type:'json'});
+        const wasLiked=Boolean(prevLike?.liked);
+        const wantLiked=data.action==='like';
+        const statsKey='stats/'+id;
+        const stats=(await store.get(statsKey,{type:'json'}))||{downloads:0,likes:0};
+        let likes=Math.max(0,Number(stats.likes)||0);
+        const downloads=Math.max(0,Number(stats.downloads)||0);
+        if(wantLiked&&!wasLiked) {
+          likes+=1;
+          await store.setJSON(likeKey,{liked:true});
+          await store.setJSON(statsKey,{downloads,likes});
+        } else if(!wantLiked&&wasLiked) {
+          likes=Math.max(0,likes-1);
+          await store.setJSON(likeKey,{liked:false});
+          await store.setJSON(statsKey,{downloads,likes});
+        }
+        return response({id,likes,downloads,liked:wantLiked});
+      }
       const authorInput=data?.author ?? '';
       if (typeof authorInput!=='string' || /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/u.test(authorInput)
           || Array.from(authorInput.trim()).length>24) {
@@ -33,15 +59,25 @@ export async function handle(request, store) {
       return response({item:record,duplicate:!created.modified},created.modified?201:200);
     }
     if(request.method!=='GET')return response({error:'不支持该请求'},405);
-    if(url.searchParams.has('health'))return response({ok:true,format:5,authorNames:true,actions:supportedActions});
+    if(url.searchParams.has('health')) {
+      return response({ok:true,format:5,authorNames:true,authorSearch:true,downloads:true,likes:true,actions:supportedActions});
+    }
     const id=url.searchParams.get('id');
     if(id) {
       if(!/^[0-9a-f]{24}$/.test(id))return response({error:'种子编号无效'},400);
       const item=await store.get('records/'+id,{type:'json'});
-      return item?response({item}):response({error:'未找到该种子'},404);
+      if(!item)return response({error:'未找到该种子'},404);
+      const statsKey='stats/'+id;
+      const prev=(await store.get(statsKey,{type:'json'}))||{downloads:0,likes:0};
+      const downloads=Math.max(0,Number(prev.downloads)||0)+1;
+      const likes=Math.max(0,Number(prev.likes)||0);
+      await store.setJSON(statsKey,{downloads,likes});
+      return response({item:{...item,downloads,likes}});
     }
     const query=normalize((url.searchParams.get('name')||'').trim());
+    const authorQuery=normalize((url.searchParams.get('author')||'').trim());
     if(Array.from(query).length>10)return response({error:'名称最多10个字'},400);
+    if(Array.from(authorQuery).length>24)return response({error:'作者名称最多24个字'},400);
     const prefix=query?`index/${encode(Array.from(query)[0])}/`:'records/';
     const records=[], seen=new Set();
     let scanned=0, truncated=false;
@@ -61,6 +97,10 @@ export async function handle(request, store) {
         const batch=await Promise.all(keys.slice(offset,offset+20).map(key=>store.get(key,{type:'json'})));
         for(const item of batch) {
           if(item&&!seen.has(item.id)) {
+            if(authorQuery) {
+              const storedAuthor=typeof item.author==='string'?normalize(item.author):'';
+              if(!storedAuthor.includes(authorQuery))continue;
+            }
             seen.add(item.id);
             const {seed,...summary}=item;
             records.push(summary);
@@ -70,6 +110,12 @@ export async function handle(request, store) {
         if(records.length>50) {records.length=50;truncated=true;}
       }
       if(scanned>5000)break;
+    }
+    const statsList=await Promise.all(records.map(r=>store.get('stats/'+r.id,{type:'json'})));
+    for(let i=0;i<records.length;i++) {
+      const st=statsList[i]||{};
+      records[i].downloads=Math.max(0,Number(st.downloads)||0);
+      records[i].likes=Math.max(0,Number(st.likes)||0);
     }
     return response({items:records,truncated});
   } catch(error) {
