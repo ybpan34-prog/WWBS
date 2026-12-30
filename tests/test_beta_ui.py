@@ -370,7 +370,7 @@ class BetaUiTests(unittest.TestCase):
                         notice.assert_called_once_with("weekly")
                     run_weekly.assert_called_once_with(15)
                 self.assertNotIn("日常启用三号位回血", start_texts)
-                for moved in ("4C 技能键位", "4C 大招键位", "任务正常完成后自动关机"):
+                for moved in ("技能键位", "大招键位", "任务正常完成后自动关机"):
                     self.assertIn(moved, start_texts)
                     self.assertNotIn(moved, settings_texts)
                 self.assertNotIn("保存键位", labels)

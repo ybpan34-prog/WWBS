@@ -3,6 +3,7 @@ import tkinter as tk
 import ctypes
 from ctypes import wintypes
 import re
+import weakref
 from tkinter import font as tkfont
 from functools import lru_cache
 from math import cos, sin, pi
@@ -177,12 +178,47 @@ def show_ready_main_window(root, on_ready=lambda: None, on_restore=lambda: None)
     on_ready()
 
 
+_FONT_CACHE = weakref.WeakKeyDictionary()
+
+
+def cached_font(widget, family='Microsoft YaHei UI', size=10, weight='normal'):
+    owner = widget.nametowidget('.')
+    cache = _FONT_CACHE.setdefault(owner, {})
+    key = (family, int(size), weight)
+    font = cache.get(key)
+    if font is None:
+        font = tkfont.Font(root=owner, family=family, size=int(size), weight=weight)
+        cache[key] = font
+    return font
+
+
+def cached_measure(font, text):
+    table = getattr(font, '_wwbs_measure', None)
+    if table is None:
+        table = {}
+        font._wwbs_measure = table
+    width = table.get(text)
+    if width is None:
+        width = font.measure(text)
+        if len(table) < 512:
+            table[text] = width
+    return width
+
+
+def cached_linespace(font):
+    value = getattr(font, '_wwbs_linespace', None)
+    if value is None:
+        value = font.metrics('linespace')
+        font._wwbs_linespace = value
+    return value
+
+
 @lru_cache(maxsize=64)
 def _round_arc(radius):
     return tuple((radius*cos(i*pi/16), radius*sin(i*pi/16)) for i in range(9))
 
 
-def paint_round(canvas, x0, y0, x1, y1, radius, color):
+def paint_round_points(x0, y0, x1, y1, radius):
     # Coordinates are half-open like a widget's width/height. Polygon fills
     # include their right/bottom boundary, so keep it inside the final pixel;
     # otherwise the inner fill covers the outer border on those two sides.
@@ -201,7 +237,12 @@ def paint_round(canvas, x0, y0, x1, y1, radius, color):
         quadrant = reversed(arc) if sx*sy < 0 else arc
         for dx, dy in quadrant:
             points.extend((cx+sx*dx, cy+sy*dy))
-    return canvas.create_polygon(*points, fill=color, outline='', tags='shape')
+    return points
+
+
+def paint_round(canvas, x0, y0, x1, y1, radius, color):
+    return canvas.create_polygon(*paint_round_points(x0, y0, x1, y1, radius),
+                                 fill=color, outline='', tags='shape')
 
 
 def on_accent(color):
@@ -219,38 +260,69 @@ class RoundedButton(tk.Canvas):
                  primary=False, state='normal', font_family='Microsoft YaHei UI', **options):
         self.colors, self.label, self.command = dict(colors), text, command
         self.primary, self.control_state, self.pressed = primary, state, False
-        font = tkfont.Font(root=parent, family=font_family, size=10,
-                           weight='bold' if primary else 'normal')
+        self._focused = False
+        font = cached_font(parent, font_family, 10, 'bold' if primary else 'normal')
         self.text_font = font
-        super().__init__(parent, width=max(width, font.measure(text)+32),
-                         height=max(42, font.metrics('linespace')+18),
+        req_width = max(width, cached_measure(font, text)+32)
+        req_height = max(42, cached_linespace(font)+18)
+        self._req_size = (req_width, req_height)
+        self._outer_id = None
+        self._inner_id = None
+        self._text_id = None
+        self._last_size = None
+        self._last_style = None
+        super().__init__(parent, width=req_width, height=req_height,
                          bg=parent.cget('bg'), bd=0, highlightthickness=0,
                          takefocus=True, cursor='hand2')
         self._keep_canvas_style = True
         self._is_rounded_button = True
-        self.bind('<Configure>', lambda _: self.draw())
+        self.bind('<Configure>', self._on_configure)
         self.bind('<Enter>', lambda _: self.draw('hover'))
         self.bind('<Leave>', lambda _: self.draw())
         self.bind('<ButtonPress-1>', self.press)
         self.bind('<ButtonRelease-1>', self.release)
         self.bind('<Return>', lambda _: self.invoke())
         self.bind('<space>', lambda _: self.invoke())
-        self.bind('<FocusIn>', lambda _: self.draw())
-        self.bind('<FocusOut>', lambda _: self.draw())
+        self.bind('<FocusIn>', self._on_focus_in)
+        self.bind('<FocusOut>', self._on_focus_out)
+        self.draw()
+
+    def _on_configure(self, event):
+        self.draw(size=(event.width, event.height))
+
+    def _on_focus_in(self, _event):
+        self._focused = True
+        self.draw()
+
+    def _on_focus_out(self, _event):
+        self._focused = False
         self.draw()
 
     def configure(self, cnf=None, **options):
+        if cnf is None and not options:
+            return super().configure()
         options = dict(cnf or {}, **options)
+        visual_changed = False
         if 'state' in options:
-            self.control_state = options.pop('state')
-            self.pressed = False
+            new_state = options.pop('state')
+            if new_state != self.control_state or self.pressed:
+                self.control_state = new_state
+                self.pressed = False
+                visual_changed = True
         if 'text' in options:
-            self.label = options.pop('text')
-            options.setdefault('width', self.text_font.measure(self.label)+32)
+            new_label = options.pop('text')
+            if new_label != self.label:
+                self.label = new_label
+                visual_changed = True
+            options.setdefault('width', cached_measure(self.text_font, self.label)+32)
         if 'command' in options:
             self.command = options.pop('command')
-        result = super().configure(**options)
-        self.draw()
+        result = super().configure(**options) if options else None
+        if 'width' in options or 'height' in options:
+            self._req_size = (int(super().cget('width')), int(super().cget('height')))
+            visual_changed = True
+        if visual_changed:
+            self.draw()
         return result
 
     config = configure
@@ -262,11 +334,13 @@ class RoundedButton(tk.Canvas):
             return self.label
         return super().cget(key)
 
-    def draw(self, phase='default'):
-        self.delete('all')
-        width, height = max(1, self.winfo_width()), max(1, self.winfo_height())
+    def draw(self, phase='default', size=None):
+        if size is None:
+            width, height = max(1, self.winfo_width()), max(1, self.winfo_height())
+        else:
+            width, height = max(1, size[0]), max(1, size[1])
         if width <= 1:
-            width, height = int(super().cget('width')), int(super().cget('height'))
+            width, height = self._req_size
         c = self.colors
         disabled = self.control_state == 'disabled'
         fill = c['primary'] if self.primary else c['panel']
@@ -274,11 +348,31 @@ class RoundedButton(tk.Canvas):
             fill = c['primary_hover'] if self.primary else c['panel_alt']
         if phase == 'pressed' and not disabled:
             fill = c['primary_hover'] if self.primary else c['line_soft']
-        edge = c['primary'] if self.primary or self.focus_get() is self else c['line']
-        paint_round(self, 0, 0, width, height, 9, edge)
-        paint_round(self, 1, 1, width-1, height-1, 8, fill)
-        self.create_text(width/2, height/2, text=self.label, font=self.text_font,
-                         fill=c['muted'] if disabled else on_accent(fill) if self.primary else c['text'])
+        edge = c['primary'] if self.primary or self._focused else c['line']
+        text_fill = c['muted'] if disabled else on_accent(fill) if self.primary else c['text']
+        current_size = (width, height)
+        current_style = (fill, edge, self.label, text_fill)
+        if current_size == self._last_size and current_style == self._last_style:
+            return
+        prev_style = self._last_style
+        if self._outer_id is None:
+            self._outer_id = paint_round(self, 0, 0, width, height, 9, edge)
+            self._inner_id = paint_round(self, 1, 1, width-1, height-1, 8, fill)
+            self._text_id = self.create_text(width/2, height/2, text=self.label,
+                                             font=self.text_font, fill=text_fill)
+        else:
+            if current_size != self._last_size:
+                self.coords(self._outer_id, *paint_round_points(0, 0, width, height, 9))
+                self.coords(self._inner_id, *paint_round_points(1, 1, width-1, height-1, 8))
+                self.coords(self._text_id, width/2, height/2)
+            if prev_style is None or prev_style[1] != edge:
+                self.itemconfigure(self._outer_id, fill=edge)
+            if prev_style is None or prev_style[0] != fill:
+                self.itemconfigure(self._inner_id, fill=fill)
+            if prev_style is None or prev_style[2] != self.label or prev_style[3] != text_fill:
+                self.itemconfigure(self._text_id, text=self.label, fill=text_fill)
+        self._last_size = current_size
+        self._last_style = current_style
 
     def press(self, _event):
         self.pressed = self.control_state != 'disabled'
@@ -323,9 +417,13 @@ class ThinScrollbar(tk.Canvas):
         self.draw()
 
     def draw(self):
-        self.delete('all')
         first, last = self.range
         height = self.winfo_height()
+        key = (height, round(first, 4), round(last, 4), self.colors['line_soft'], self.colors['line'])
+        if getattr(self, '_last_draw_key', None) == key:
+            return
+        self._last_draw_key = key
+        self.delete('all')
         if height <= 1 or last-first >= .999:
             return
         self.create_line(3, 2, 3, height-2, fill=self.colors['line_soft'], width=2)

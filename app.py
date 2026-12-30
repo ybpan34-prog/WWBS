@@ -67,7 +67,7 @@ from rain_effect import RAIN_MODES, RAIN_LEVELS, RAIN_STRENGTHS, load_rain_setti
 from rain_overlay import DesktopRain
 from rain_music import RainMusic
 from boss_rain import BossRainWatcher
-from ui_controls import on_accent, RoundedButton, ThinScrollbar, CenteredToplevel as Toplevel, ParentDialogs, show_ready_main_window
+from ui_controls import on_accent, cached_font, paint_round, paint_round_points, RoundedButton, ThinScrollbar, CenteredToplevel as Toplevel, ParentDialogs, show_ready_main_window
 from tasks import (
     DAILY_ZONE_NAMES,
     DAILY_ZONE_TEMPLATES,
@@ -2507,7 +2507,6 @@ class App:
     @staticmethod
     def _paint_rounded_card(canvas: Canvas, x0: int, y0: int, x1: int, y1: int,
                             radius: int, color: str) -> None:
-        from ui_controls import paint_round
         paint_round(canvas, x0, y0, x1, y1, radius, color)
 
     def _rounded_panel(self, parent, *, padding: int = 12, color: str | None = None,
@@ -2521,13 +2520,28 @@ class App:
         backdrop._keep_canvas_style = True
         content = Frame(shell, bg=color, padx=max(0, padding-6), pady=max(0, padding-6))
         content.pack(fill=BOTH, expand=True, padx=8, pady=8)
+        item_ids = [None, None]
+        last_state = [None]
 
         def redraw(event) -> None:
-            backdrop.delete("all")
-            self._paint_rounded_card(backdrop, 0, 0, event.width, event.height, 14,
-                                     COLORS["line_soft"])
-            self._paint_rounded_card(backdrop, 1, 1, event.width - 1, event.height - 1,
-                                     13, content.cget("bg"))
+            bg = content.cget("bg")
+            line = COLORS["line_soft"]
+            state = (event.width, event.height, bg, line)
+            if state == last_state[0]:
+                return
+            prev = last_state[0]
+            last_state[0] = state
+            if item_ids[0] is None:
+                item_ids[0] = paint_round(backdrop, 0, 0, event.width, event.height, 14, line)
+                item_ids[1] = paint_round(backdrop, 1, 1, event.width - 1, event.height - 1, 13, bg)
+                return
+            if prev is None or prev[:2] != state[:2]:
+                backdrop.coords(item_ids[0], *paint_round_points(0, 0, event.width, event.height, 14))
+                backdrop.coords(item_ids[1], *paint_round_points(1, 1, event.width - 1, event.height - 1, 13))
+            if prev is None or prev[3] != line:
+                backdrop.itemconfigure(item_ids[0], fill=line)
+            if prev is None or prev[2] != bg:
+                backdrop.itemconfigure(item_ids[1], fill=bg)
 
         shell.bind("<Configure>", redraw)
         return shell, content
@@ -3755,13 +3769,13 @@ class App:
         skill_field.grid(row=0, column=0, sticky="ew", padx=(0, 8))
         ultimate_field = Frame(key_row, bg=COLORS["panel_alt"])
         ultimate_field.grid(row=0, column=1, sticky="ew", padx=(8, 0))
-        Label(skill_field, text="4C 技能键位", bg=COLORS["panel_alt"], anchor="w").pack(fill=X)
+        Label(skill_field, text="技能键位", bg=COLORS["panel_alt"], anchor="w").pack(fill=X)
         combat_key_picker = self._rounded_picker(
             skill_field, self.combat_skill_key,
             ("E", "Q", "R", "T", "鼠标侧键1", "鼠标侧键2"),
             self._autosave_combat_settings, editable=True)
         combat_key_picker.pack(fill=X, pady=(3, 0))
-        Label(ultimate_field, text="4C 大招键位", bg=COLORS["panel_alt"], anchor="w").pack(fill=X)
+        Label(ultimate_field, text="大招键位", bg=COLORS["panel_alt"], anchor="w").pack(fill=X)
         ultimate_key_picker = self._rounded_picker(
             ultimate_field, self.combat_ultimate_key,
             ("R", "E", "Q", "T", "鼠标侧键1", "鼠标侧键2"),
@@ -4968,8 +4982,8 @@ class App:
         card._drag_ghost = None
         card.pack(fill=X, pady=(0, 8))
         self._rotation_cards[module_id] = card
-        title_font = tkfont.Font(root=self.root, family=FONT_FAMILY, size=11, weight="bold")
-        detail_font = tkfont.Font(root=self.root, family=FONT_FAMILY, size=9)
+        title_font = cached_font(self.root, FONT_FAMILY, 11, "bold")
+        detail_font = cached_font(self.root, FONT_FAMILY, 9, "normal")
         title = ACTION_SPECS[item["kind"]][0]
         kind, value = item["kind"], item["value"]
         detail = {"idle_attack": f"空闲普攻；每 {value:g} 下重击一次", "attack_count": f"普攻 {value:g} 次",
@@ -5030,20 +5044,33 @@ class App:
             width = max(180, card.winfo_width())
             height = int(card.cget("height"))
             scale = getattr(self, "_rotation_card_scale", 1.)
+            dragging = getattr(card, "_drag_started", False)
+            key = (width, height, hover, scale, dragging,
+                   COLORS["primary"], COLORS["panel_alt"], COLORS["line_soft"])
+            if getattr(card, "_last_draw_key", None) == key:
+                return
             spacing = 8 if scale == 1. else max(3, round(8*scale))
-            card.pack_configure(pady=(0, spacing))
+            if getattr(card, "_last_spacing", None) != spacing:
+                card._last_spacing = spacing
+                card.pack_configure(pady=(0, spacing))
             if scale != 1.:
                 needed = max(25, round(84*scale)) if scale >= .7 else max(25, round(58*scale))
                 if height != needed:
                     card.configure(height=needed)
-                paint(card, width, needed, hover, getattr(card, "_drag_started", False))
+                    height = needed
+                paint(card, width, needed, hover, dragging)
+                card._last_draw_key = (width, height, hover, scale, dragging,
+                                       COLORS["primary"], COLORS["panel_alt"], COLORS["line_soft"])
                 return
-            paint(card, width, height, hover, getattr(card, "_drag_started", False))
-            if not getattr(card, "_drag_started", False):
+            paint(card, width, height, hover, dragging)
+            if not dragging:
                 needed = max(84, card.bbox("detail")[3]+16)
                 if needed != height:
                     card.configure(height=needed)
+                    height = needed
                     paint(card, width, needed, hover)
+            card._last_draw_key = (width, height, hover, scale, dragging,
+                                   COLORS["primary"], COLORS["panel_alt"], COLORS["line_soft"])
 
         def over_remove(event):
             if getattr(self, "_rotation_card_scale", 1.) != 1.:
@@ -5169,8 +5196,16 @@ class App:
                 row=0, column=index, sticky="nsew", padx=(0, 8) if index < 2 else 0)
 
     def _rotation_refresh_view_size(self, _event=None):
-        if not getattr(self, "_rotation_overview", False):
+        if not getattr(self, "_rotation_overview", False) or not self.root.winfo_exists():
+            self._rotation_refresh_pending = False
             return
+        if _event is not None:
+            if getattr(self, "_rotation_refresh_pending", False):
+                return
+            self._rotation_refresh_pending = True
+            self.root.after_idle(self._rotation_refresh_view_size)
+            return
+        self._rotation_refresh_pending = False
         scale = self._rotation_view_zoom
         if scale is None:
             columns = self._rotation_columns
@@ -5249,7 +5284,9 @@ class App:
         self.rotation_scroll_canvas.yview_moveto(0)
         for column in self._rotation_columns.values():
             column["canvas"].yview_moveto(0)
-        self._rotation_refresh_view_size()
+        if not getattr(self, "_rotation_refresh_pending", False):
+            self._rotation_refresh_pending = True
+            self.root.after_idle(self._rotation_refresh_view_size)
 
     def _rotation_drop_column(self, slot: int, index: int) -> None:
         if not self._rotation_save():
