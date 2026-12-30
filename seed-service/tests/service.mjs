@@ -152,3 +152,22 @@ test('Author search, download counter, and per-client like/unlike work cleanly',
   assert.equal(listed.items[0].downloads,1);
   assert.equal(listed.items[0].likes,0);
 });
+
+test('Optional description up to 200 chars survives upload, browse, search and download',async()=>{
+  const store=new Store(), seed=fixtures[0].seed;
+  const health=await (await handle(request('GET','?health=1'),store)).json();
+  assert.equal(health.descriptions,true);
+  const desc='四链可删掉奶妈轴\n大卡开局直接启动';
+  const upload=await handle(request('POST','',{seed,author:'测试作者',description:'  '+desc+'\r\n'}),store);
+  assert.equal(upload.status,201);
+  const {item}=await upload.json();
+  assert.equal(item.description,desc);
+  const listed=await (await handle(request('GET',''),store)).json();
+  assert.equal(listed.items[0].description,desc);
+  const downloaded=await (await handle(request('GET','?id='+item.id),store)).json();
+  assert.equal(downloaded.item.description,desc);
+  const dup=await (await handle(request('POST','',{seed,description:'覆盖简介'}),store)).json();
+  assert.equal(dup.item.description,desc);
+  const tooLong=await handle(request('POST','',{seed:fixtures[1]?.seed||seed,description:'字'.repeat(201)}),store);
+  assert.equal(tooLong.status,400);
+});

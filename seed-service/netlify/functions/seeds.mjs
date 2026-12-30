@@ -44,10 +44,20 @@ export async function handle(request, store) {
           || Array.from(authorInput.trim()).length>24) {
         return response({error:'作者名称最多 24 字，且只能填写一行。'},400);
       }
+      const descInput=data?.description ?? '';
+      const normalizedDesc=typeof descInput==='string'
+        ? descInput.replace(/\r\n?/g,'\n').trim()
+        : null;
+      if (normalizedDesc===null
+          || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/u.test(normalizedDesc)
+          || Array.from(normalizedDesc).length>200) {
+        return response({error:'简介最多 200 字。'},400);
+      }
       const author=authorInput.trim(), parsed=readSeed(data?.seed);
       const item={id:parsed.id,name:parsed.name,seed:parsed.seed,modules:parsed.modules,
                   order:parsed.order,times:parsed.times,created:new Date().toISOString()};
       if(author)item.author=author;
+      if(normalizedDesc)item.description=normalizedDesc;
       const key='records/'+item.id;
       const created=await store.setJSON(key,item,{onlyIfNew:true});
       const record=created.modified?item:await store.get(key,{type:'json'});
@@ -60,7 +70,7 @@ export async function handle(request, store) {
     }
     if(request.method!=='GET')return response({error:'不支持该请求'},405);
     if(url.searchParams.has('health')) {
-      return response({ok:true,format:5,authorNames:true,authorSearch:true,downloads:true,likes:true,actions:supportedActions});
+      return response({ok:true,format:5,authorNames:true,authorSearch:true,descriptions:true,downloads:true,likes:true,actions:supportedActions});
     }
     const id=url.searchParams.get('id');
     if(id) {

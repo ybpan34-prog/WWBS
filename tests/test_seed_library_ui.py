@@ -155,3 +155,34 @@ class SeedLibraryUiTests(unittest.TestCase):
             self.root.update()
             time.sleep(.01)
         finish.assert_not_called()
+
+    def test_description_sent_on_upload_and_shown_when_clicking_intro_button(self):
+        self.ui.rotation_store = default_store()
+        self.ui._rotation_editing_id = self.ui.rotation_store['active']
+        self.ui._rotation_save = Mock(return_value=True)
+        with patch.object(app.messagebox, 'askyesno', return_value=True), \
+                patch.object(app, 'upload_seed', return_value={'item': {'author': '作者', 'description': '测试简介内容'}}) as upload:
+            dialog = self.ui._rotation_export_seed()
+            self.root.update()
+            desc_box = next(w for w in walk(dialog) if isinstance(w, tk.Text) and str(w.cget('state')) == 'normal')
+            desc_box.insert('1.0', '测试简介内容')
+            button = next(w for w in walk(dialog) if isinstance(w, RoundedButton) and w.cget('text') == '上传种子')
+            button.invoke()
+            self.wait_job(dialog)
+        self.assertEqual(upload.call_args.kwargs['description'], '测试简介内容')
+        dialog.destroy()
+
+        item = {'id': 'a'*24, 'name': '绯4C', 'modules': 26, 'author': '作者', 'description': '四链可删掉奶妈轴'}
+        with patch.object(app, 'search_seeds', return_value=([item], False)):
+            library = self.ui._rotation_online_seed_library()
+            self.wait_job(library)
+        intro_btn = next(w for w in walk(library) if isinstance(w, RoundedButton) and w.cget('text') == '简介')
+        dl_btn = next(w for w in walk(library) if isinstance(w, RoundedButton) and w.cget('text') == '下载并导入')
+        self.assertGreater(intro_btn.winfo_rooty(), dl_btn.winfo_rooty())
+        intro_btn.invoke()
+        self.root.update()
+        popup = library._desc_popup
+        self.assertTrue(popup.winfo_exists())
+        viewer = next(w for w in walk(popup) if isinstance(w, tk.Text))
+        self.assertEqual(viewer.get('1.0', 'end-1c'), '四链可删掉奶妈轴')
+        popup.destroy()

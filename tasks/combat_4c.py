@@ -70,6 +70,8 @@ class Combat4CTask:
             f"    4C刷取已开始：共 {cycle_count} 轮（{absorb_note}），当前技能键位 {skill_key}，"
             f"大招键位 {ultimate_key}。"
         )
+        farm_started = time.monotonic()
+        self._4c_absorbed_count = 0
         try:
             if self.boss_challenge is not None and not self.boss_challenge.enter(self):
                 return
@@ -120,6 +122,14 @@ class Combat4CTask:
                 self.controller.release_keys(("W", "A", "S", "D", "SPACE", "1", "2", "3", "4"))
             except Exception as exc:
                 self.log(f"    释放战斗按键时遇到问题: {exc}")
+            elapsed = max(0, int(time.monotonic() - farm_started))
+            hours, rem = divmod(elapsed, 3600)
+            minutes = rem // 60
+            absorbed = int(getattr(self, "_4c_absorbed_count", 0))
+            summary = f"本次运行{hours}小时{minutes}分钟，共成功吸收{absorbed}只声骸"
+            self.log(f"    {summary}")
+            if callable(getattr(self, "notice", None)):
+                self.notice(summary)
 
     def _run_4c_battle(self, step: Step, skill_key: str, ultimate_key: str, cycle_index: int) -> None:
         started = time.monotonic()
@@ -128,6 +138,7 @@ class Combat4CTask:
         modules = self.rotation_presets.get("combat_4c", self.rotation_modules)
         self._rotation_slot = None
         self._rotation_battle_finished = False
+        self._4c_challenge_success_seen = False
         self._combat_animation_until = 0.
         self._last_slot_confirmed_at = 0.
         self._combat_input_cancel.clear()
@@ -158,11 +169,12 @@ class Combat4CTask:
                                      slot_order=self.rotation_orders.get("combat_4c"),
                                      ordered_pass_deadline=deadline)
             def pause_when_bar_disappears(present):
-                if present is False and boss_header_seen:
+                if present is False and (boss_header_seen or self._4c_challenge_success_seen):
                     self._combat_input_cancel.set()
                     idle_worker.pause()
 
             monitor = BattleMonitor(inspect, initial, self.stop_event, on_result=pause_when_bar_disappears)
+            monitor.auto_interval = 0.18
             while time.monotonic() < deadline:
                 if self.stop_event.is_set():
                     return
@@ -177,7 +189,7 @@ class Combat4CTask:
                     if header_present:
                         boss_header_seen = True
                         self._combat_input_cancel.clear()
-                    elif header_present is None or time.monotonic() < self._combat_animation_until:
+                    elif not self._4c_challenge_success_seen and (header_present is None or time.monotonic() < self._combat_animation_until):
                         # Allow cutscenes / long burst animations (e.g. Aemeath/Linnae/Moning),
                         # but never attack blindly until the round timeout.
                         if now >= self._combat_animation_until:
@@ -197,7 +209,7 @@ class Combat4CTask:
                                         return
                                     raise TaskSafetyStop("连续 15 秒无法确认战斗界面，已停止4C，未判定击杀。")
                         self._combat_input_cancel.clear()
-                    elif boss_header_seen:
+                    elif boss_header_seen or self._4c_challenge_success_seen:
                         self._combat_input_cancel.set()
                         idle_worker.pause()
                         self._show_rotation_module("combat_4c", None)
@@ -206,6 +218,9 @@ class Combat4CTask:
                         with attack_lock:
                             pass
                         self.controller.release_keys()
+                        if self._4c_challenge_success_seen:
+                            self.log(f"    第{cycle_index}轮：检测到「挑战成功」，立即结束战斗。")
+                            return
                         paused = time.monotonic()
                         if self._confirm_4c_end(screenshot, cycle_index, deadline, step.text == "overworld"):
                             if self._4c_collected:
@@ -293,6 +308,9 @@ class Combat4CTask:
             if self.stop_event.is_set() or time.monotonic() >= deadline:
                 return False
             state = self._inspect_4c_battle_state(screenshot, cycle_index, index)
+            if getattr(self, "_4c_challenge_success_seen", False):
+                self.log("    检测到「挑战成功」，立即确认首领已击败。")
+                return True
             if state is False and time.monotonic() >= self._combat_animation_until:
                 if collect_visible():
                     return True
@@ -300,9 +318,10 @@ class Combat4CTask:
                     not overworld
                     and screenshot.is_file()
                     and screenshot.stat().st_mtime >= confirm_started
-                    and self._4c_reward_objective_present(screenshot)
+                    and (self._4c_challenge_success_present(screenshot)
+                         or self._4c_reward_objective_present(screenshot))
                 ):
-                    self.log("    检测到左侧「领取奖励」目标，立即确认首领已击败。")
+                    self.log("    检测到「挑战成功」或「领取奖励」目标，立即确认首领已击败。")
                     return True
             if state is not False or time.monotonic() < self._combat_animation_until:
                 self.log("    战斗信号恢复，继续原排轴。" if state else "    画面不完整，取消本次击杀判定。")
@@ -313,7 +332,12 @@ class Combat4CTask:
         self, screenshot: Path, cycle_index: int, missing_checks: int, *, log_result: bool = True, allow_lock: bool = True,
     ) -> bool | None:
         inspected_at = time.monotonic()
-        if self._inspect_4c_boss_header(screenshot, cycle_index, missing_checks, log_result=log_result):
+        header_present = self._inspect_4c_boss_header(screenshot, cycle_index, missing_checks, log_result=log_result)
+        if self._4c_challenge_success_present(screenshot):
+            self._4c_challenge_success_seen = True
+            self._combat_input_cancel.set()
+            return False
+        if header_present:
             return True
         if self._4c_fight_objective_present(screenshot) or (allow_lock and self._4c_target_locked(screenshot)):
             return True
@@ -371,6 +395,64 @@ class Combat4CTask:
         self.controller.tap(*retry_pt)
         self._sleep_interruptible(6.0)
         return not self.stop_event.is_set()
+
+    def _4c_challenge_success_present(self, screenshot: Path) -> bool:
+        """Ultra-fast (<3ms) Sobel-gradient check in center-top ROI for the '挑战成功' banner."""
+        if not screenshot.is_file():
+            return False
+        tmpl_bgr = _load_4c_cv_template(TEMPLATES_DIR / "4c" / "challenge_success_v4.png")
+        if tmpl_bgr is None:
+            return False
+        try:
+            data = np.fromfile(str(screenshot), dtype=np.uint8)
+            if data.size == 0:
+                return False
+            img_gray = cv2.imdecode(data, cv2.IMREAD_GRAYSCALE)
+        except OSError:
+            return False
+        if img_gray is None:
+            return False
+        ih, iw = img_gray.shape[:2]
+        if iw < 640 or ih < 360:
+            return False
+        titlebar = max(0, ih - round(iw * 9 / 16))
+        ch = max(1, ih - titlebar)
+        rx1, ry1 = round(iw * 0.36), titlebar + round(ch * 0.21)
+        rx2, ry2 = round(iw * 0.64), titlebar + round(ch * 0.36)
+        roi = img_gray[ry1:ry2, rx1:rx2]
+        if roi.size == 0:
+            return False
+        scale = iw / 1920.0
+        grad_key = f"__grad_challenge_success_{round(scale, 3)}"
+        tmpl_grad = _4C_CV_CACHE.get(grad_key)
+        if tmpl_grad is None:
+            tmpl_gray = cv2.cvtColor(tmpl_bgr, cv2.COLOR_BGR2GRAY)
+            tw = max(16, round(tmpl_gray.shape[1] * scale))
+            th = max(8, round(tmpl_gray.shape[0] * scale))
+            if tw != tmpl_gray.shape[1] or th != tmpl_gray.shape[0]:
+                tmpl_gray = cv2.resize(tmpl_gray, (tw, th), interpolation=cv2.INTER_AREA)
+            gx = cv2.Sobel(tmpl_gray, cv2.CV_32F, 1, 0, ksize=3)
+            gy = cv2.Sobel(tmpl_gray, cv2.CV_32F, 0, 1, ksize=3)
+            tmpl_grad = cv2.magnitude(gx, gy)
+            _4C_CV_CACHE[grad_key] = tmpl_grad
+        if tmpl_grad.shape[0] >= roi.shape[0] or tmpl_grad.shape[1] >= roi.shape[1]:
+            return False
+        rgx = cv2.Sobel(roi, cv2.CV_32F, 1, 0, ksize=3)
+        rgy = cv2.Sobel(roi, cv2.CV_32F, 0, 1, ksize=3)
+        roi_grad = cv2.magnitude(rgx, rgy)
+        res = cv2.matchTemplate(roi_grad, tmpl_grad, cv2.TM_CCOEFF_NORMED)
+        _, score, _, (lx, ly) = cv2.minMaxLoc(res)
+        if float(score) < 0.42:
+            return False
+        th_g, tw_g = tmpl_grad.shape[:2]
+        patch_grad = roi_grad[ly : ly + th_g, lx : lx + tw_g]
+        patch_gray = roi[ly : ly + th_g, lx : lx + tw_g]
+        # Guard against flat/blank flashes where zero-variance Sobel maps yield score=1.0.
+        if (float(patch_grad.mean()) < 25.0
+                or float(patch_grad.std()) < 25.0
+                or float(patch_gray.std()) < 12.0):
+            return False
+        return True
 
     def _4c_reward_objective_present(self, screenshot: Path) -> bool:
         """Fast OpenCV check (<5ms) for the left-side '领取奖励' domain objective after boss kill."""
@@ -537,6 +619,10 @@ class Combat4CTask:
                     raise TaskSafetyStop("复苏后再次出现复苏窗口，已停止4C，请检查角色状态。")
                 self.controller.release_keys()
                 if not self._revive_4c_character(dialog, battle_deadline):
+                    if not self.stop_event.is_set():
+                        alive = self._read_rotation_slot(check_end=False)
+                        if alive in (1, 2, 3):
+                            self._rotation_slot = alive
                     return None
                 revived = True
                 deadline = min(time.monotonic()+6.0, battle_deadline)
@@ -605,6 +691,44 @@ class Combat4CTask:
                     return None
                 raise TaskSafetyStop("复苏途中无法复核游戏画面，请手动检查角色状态。") from exc
 
+        def dismiss_stuck_dialog(reason: str) -> bool:
+            if not can_continue():
+                return False
+            self.controller.press_key("ESC", 70)
+            dismiss_deadline = min(time.monotonic() + 1.0, battle_deadline)
+            while can_continue() and time.monotonic() < dismiss_deadline:
+                if read_frame() is None and can_continue():
+                    self.log(f"    {reason}，已关闭窗口并先重跑当前角色轴，稍后重试。")
+                    return False
+            if not can_continue():
+                return False
+            raise TaskSafetyStop("用药后复苏窗口未关闭，已停止4C，避免重复用药。")
+
+        def confirm_and_wait(confirm_point) -> bool:
+            current_confirm = confirm_point
+            for retry in range(2):
+                if current_confirm is None or not click(current_confirm):
+                    return False
+                close_deadline = min(time.monotonic() + 2.0, battle_deadline)
+                last_frame = None
+                while can_continue() and time.monotonic() < close_deadline:
+                    last_frame = read_frame()
+                    if last_frame is None and can_continue():
+                        self.log("    已使用可用的复苏药，重新确认上场角色。")
+                        return True
+                if not can_continue():
+                    return False
+                if retry == 0 and last_frame is not None and last_frame.confirm is not None:
+                    self.log("    复苏界面仍未关闭，直接再点一次确认。")
+                    current_confirm = last_frame.confirm
+                    continue
+                return dismiss_stuck_dialog("复苏弹窗未能生效（可能仍在冷却中）")
+            return False
+
+        # Single item already preselected (or confirm enabled while card list missed): click confirm directly.
+        if dialog.confirm is not None and (not dialog.cards or (len(dialog.cards) == 1 and dialog.selected is not None)):
+            return confirm_and_wait(dialog.confirm)
+
         for card in dialog.cards:
             if not click(card):
                 return False
@@ -617,19 +741,23 @@ class Combat4CTask:
                     raise TaskSafetyStop("复苏窗口在确认用药前关闭，请检查角色状态。")
                 if (current.selected is not None and current.confirm is not None
                         and abs(current.selected[0] - card[0]) <= current.selection_tolerance):
-                    if not click(current.confirm):
-                        return False
-                    close_deadline = min(time.monotonic()+3.0, battle_deadline)
-                    while can_continue() and time.monotonic() < close_deadline:
-                        if read_frame() is None and can_continue():
-                            self.log("    已使用可用的复苏药，重新确认上场角色。")
-                            return True
-                    if not can_continue():
-                        return False
-                    raise TaskSafetyStop("用药后复苏窗口未关闭，已停止4C，避免重复用药。")
+                    return confirm_and_wait(current.confirm)
         if not can_continue():
             return False
-        raise TaskSafetyStop("当前没有可确认使用的复苏药，已停止4C。")
+        if dialog.confirm is not None:
+            return confirm_and_wait(dialog.confirm)
+        return dismiss_stuck_dialog("复苏物品疑似冷却中")
+
+    def _retry_current_slot_on_switch_fail(self, rotation: RotationClock, target: int, now: float) -> bool:
+        current = self._rotation_slot
+        if (current in (1, 2, 3) and current != target
+                and isinstance(rotation, RotationClock) and rotation.rerun_slot(current, now)):
+            self.log(
+                f"    切到{SLOT_NAMES[target]}未响应（可能复苏冷却中），"
+                f"直接重跑当前{SLOT_NAMES[current]}排轴，完成后重试。"
+            )
+            return True
+        return False
 
     def _run_rotation_action(self, action: dict | None, rotation: RotationClock,
                              skill_key: str, ultimate_key: str,
@@ -677,6 +805,8 @@ class Combat4CTask:
                         rotation.cursor -= 1
                         rotation.last_run[item["id"]] = float("-inf")
                         return True
+                    if self._retry_current_slot_on_switch_fail(rotation, target, time.monotonic()):
+                        return not self.stop_event.is_set() and not self._rotation_battle_finished
                     rotation.skip_visit(time.monotonic())
                     return not self.stop_event.is_set() and not self._rotation_battle_finished
             elif not self._switch_rotation_slot_by_key(target):
@@ -700,6 +830,8 @@ class Combat4CTask:
                 return False
             if ordered_4c and self._combat_input_cancel.is_set():
                 rotation.needs_select = True
+                return True
+            if mode == "combat_4c" and self._retry_current_slot_on_switch_fail(rotation, slot, time.monotonic()):
                 return True
             # Skip this visit without pretending that the requested role is active.
             rotation.skip_visit(time.monotonic())
@@ -1028,12 +1160,12 @@ class Combat4CTask:
                     if self._approach_4c_echo_hologram(screenshot, cycle_index, echo_pt):
                         return True
 
-            # 2. Immediate 360-degree visual camera sweep right at the kill site (takes ~2s, spots Echo behind/beside!)
+            # 2. Full 360-degree visual camera sweep at the kill site; if not seen, restart directly.
             if not self.stop_event.is_set() and _fresh_frame() and homing_attempts == 0:
-                for _ in range(6):
+                for _ in range(8):
                     if self.stop_event.is_set():
                         return False
-                    self.controller.move_mouse_relative(420, 0)
+                    self.controller.move_mouse_relative(380, 0)
                     self._sleep_interruptible(0.16)
                     prompt, name = self._capture_4c_absorb_prompt(screenshot)
                     if prompt is not None:
@@ -1044,30 +1176,12 @@ class Combat4CTask:
                         if self._approach_4c_echo_hologram(screenshot, cycle_index, echo_pt):
                             return True
                         break
-                if not self.stop_event.is_set() and homing_attempts == 0:
-                    self.controller.middle_click()
-                    self._sleep_interruptible(0.15)
-
-            # 3. Classic Sx5 -> Wx15 fallback sweep (also upgrades to visual homing if gold Echo enters view)
-            for key, steps in (("S", 5), ("W", 15)):
-                for segment in range(steps + 1):
-                    if self.stop_event.is_set():
-                        return False
-                    prompt, name = self._capture_4c_absorb_prompt(screenshot)
-                    if prompt is not None:
-                        return self._absorb_4c_echo(screenshot, cycle_index, name)
-                    if homing_attempts < 2 and _fresh_frame():
-                        echo_pt = self._find_4c_echo_hologram(screenshot)
-                        if echo_pt is not None:
-                            homing_attempts += 1
-                            if self._approach_4c_echo_hologram(screenshot, cycle_index, echo_pt):
-                                return True
-                    if segment == steps or self.stop_event.is_set():
-                        break
-                    self._press_move_4c(key, 200)
 
             if not self.stop_event.is_set():
-                self.log(f"    第{cycle_index}轮未确认有可吸收声骸，继续刷取。")
+                if homing_attempts > 0:
+                    self.log(f"    第{cycle_index}轮：锁定声骸后未能吸收，直接重开。")
+                else:
+                    self.log(f"    第{cycle_index}轮：二号位转一圈未看见声骸，直接重开。")
             return False
         finally:
             self.controller.release_keys()
@@ -1107,6 +1221,7 @@ class Combat4CTask:
                     return False
                 absent = absent+1 if prompt is None else 0
                 if absent >= 2:
+                    self._4c_absorbed_count = int(getattr(self, "_4c_absorbed_count", 0)) + 1
                     self.log(f"    第{cycle_index}轮已复核吸收提示消失。")
                     return True
             if prompt is None:

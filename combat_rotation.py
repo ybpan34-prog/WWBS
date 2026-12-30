@@ -380,6 +380,14 @@ class RotationClock:
             return True
         return False
 
+    def rerun_slot(self, slot, now):
+        if slot not in self.slots or not self.columns.get(slot):
+            return False
+        self._enter_slot(slot, now)
+        self.needs_select = False
+        self.start_visit(now, after_switch=True)
+        return True
+
     def defer_cast_followup(self, now, delay):
         """Keep input cadence without blocking clicks or screenshot decisions."""
         self.cast_ready_at = min(self.visit_deadline, now+max(0, delay))
@@ -566,10 +574,11 @@ class RotationClock:
 class BattleMonitor:
     """One screenshot check at a time, independent of the input scheduler."""
 
-    def __init__(self, inspect, initial, stop_event, *, on_result=None):
+    def __init__(self, inspect, initial, stop_event, *, on_result=None, auto_interval: float = 0.0):
         self.inspect = inspect
         self.stop_event = stop_event
         self.on_result = on_result
+        self.auto_interval = max(0.0, float(auto_interval or 0.0))
         self.condition = threading.Condition()
         self.result = (initial,)
         self.requested = False
@@ -612,9 +621,19 @@ class BattleMonitor:
 
     def _run(self):
         try:
+            next_auto = 0.0
             while True:
                 with self.condition:
                     while not self.closed and not self.stop_event.is_set() and not self.requested:
+                        interval = float(getattr(self, "auto_interval", 0.0) or 0.0)
+                        if (interval > 0 and self.enabled
+                                and (self.result is None or self.result[0] is not False)):
+                            now = time.monotonic()
+                            if next_auto <= 0.0:
+                                next_auto = now + interval
+                            if now >= next_auto:
+                                self.requested = True
+                                break
                         self.condition.wait(.05)
                     if self.closed or self.stop_event.is_set():
                         return
@@ -628,8 +647,11 @@ class BattleMonitor:
                         self.on_result(result)
                     with self.condition:
                         if self.enabled and not self.closed:
-                            self.result = (result,)
+                            if self.result is None or self.result[0] is not False:
+                                self.result = (result,)
                 finally:
+                    interval = float(getattr(self, "auto_interval", 0.0) or 0.0)
+                    next_auto = (time.monotonic() + interval) if interval > 0 else 0.0
                     with self.condition:
                         self.busy = False
                         self.condition.notify_all()

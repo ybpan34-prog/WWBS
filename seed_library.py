@@ -10,7 +10,9 @@ from combat_seed import decode_seed
 SERVICE_URL = 'https://wwbs-seed-library-gaby.netlify.app/.netlify/functions/seeds'
 MAX_RESPONSE_BYTES = 1024*1024
 MAX_AUTHOR_LENGTH = 24
+MAX_DESCRIPTION_LENGTH = 200
 AUTHOR_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+DESCRIPTION_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 
 
 def _request(query=None, payload=None, *, opener=urllib.request.urlopen):
@@ -44,23 +46,40 @@ def normalize_author(author: str) -> str:
     return author.strip()
 
 
-def upload_seed(seed: str, *, author: str = "", opener=urllib.request.urlopen):
+def normalize_description(description: str) -> str:
+    if not isinstance(description, str):
+        raise ValueError(f"简介最多 {MAX_DESCRIPTION_LENGTH} 字。")
+    text = description.replace('\r\n', '\n').replace('\r', '\n').strip()
+    if DESCRIPTION_CONTROL.search(text) or len(text) > MAX_DESCRIPTION_LENGTH:
+        raise ValueError(f"简介最多 {MAX_DESCRIPTION_LENGTH} 字。")
+    return text
+
+
+def upload_seed(seed: str, *, author: str = "", description: str = "", opener=urllib.request.urlopen):
     decoded = decode_seed(seed)
     if not seed.startswith('【') or not decoded.get('seed_name'):
         raise ValueError('请用当前版本生成种子后上传')
     author = normalize_author(author)
+    description = normalize_description(description)
     payload = {'seed': seed}
-    if author:
+    if author or description:
         health = _request({'health': '1'}, opener=opener)
-        if health.get('authorNames') is not True:
+        if author and health.get('authorNames') is not True:
             raise RuntimeError('在线种子库暂未支持作者署名，带署名的种子尚未上传。')
-        payload['author'] = author
+        if description and health.get('descriptions') is not True:
+            raise RuntimeError('在线种子库暂未支持简介，带简介的种子尚未上传。')
+        if author:
+            payload['author'] = author
+        if description:
+            payload['description'] = description
     result = _request(payload=payload, opener=opener)
     item = result.get('item', {})
     if not isinstance(item, dict) or item.get('name') != decoded['seed_name'] or not isinstance(item.get('id'), str):
         raise ValueError('种子库返回的种子名称不一致')
     if author and not result.get('duplicate') and item.get('author') != author:
         raise ValueError('种子库未确认保存作者署名。')
+    if description and not result.get('duplicate') and item.get('description') != description:
+        raise ValueError('种子库未确认保存简介。')
     return result
 
 

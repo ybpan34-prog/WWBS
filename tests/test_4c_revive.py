@@ -69,3 +69,46 @@ class Revive4CTests(unittest.TestCase):
         worker.pause.assert_called_once()
         controller.tap.assert_not_called()
         controller.press_key.assert_not_called()
+
+    def test_single_preselected_item_clicks_confirm_directly(self):
+        controller = Mock()
+        controller.tap.return_value = {"cancelled": False}
+        runner = TaskRunner(controller, Mock(), dry_run=False, auto_4c_revive=True)
+        runner._capture_for_matching = Mock()
+        runner._sleep_interruptible = Mock()
+        card, confirm = (954, 481), (1331, 821)
+        dialog = ReviveDialog((card,), card, confirm, 15)
+        with patch("tasks.combat_4c.time.monotonic", return_value=0.), \
+             patch("tasks.combat_4c.read_revive_dialog", return_value=None):
+            self.assertTrue(runner._revive_4c_character(dialog, 20.))
+        controller.tap.assert_called_once_with(*confirm, precise=True, verify_bounds=True, foreground_only=True)
+
+    def test_switch_fail_on_cooldown_reruns_current_slot_rotation(self):
+        from threading import Event, Lock
+        from combat_rotation import RotationClock, default_store, active_modules
+        store = default_store()
+        modules = active_modules(store)
+        rotation = RotationClock(modules, 0.0, 0.15, slot_order=[3, 2, 1])
+        rotation._enter_slot(1, 1.0)
+        rotation.needs_select = True
+        runner = TaskRunner(Mock(), Mock(), dry_run=False, auto_4c_revive=True)
+        runner._rotation_slot = 3
+        runner._select_rotation_slot = Mock(return_value=False)
+        action = {"kind": "select_slot", "module": {"id": "m1", "slot": 1}}
+        with patch("tasks.combat_4c.time.monotonic", return_value=2.0):
+            self.assertTrue(runner._run_rotation_action(
+                action, rotation, "E", "R", Event(), Lock(), mode="combat_4c"))
+        self.assertEqual(rotation.slot, 3)
+        self.assertFalse(rotation.needs_select)
+        self.assertEqual(rotation.cursor, 0)
+
+    def test_cooldown_dialog_with_no_confirm_presses_escape_and_returns_false(self):
+        controller = Mock()
+        runner = TaskRunner(controller, Mock(), dry_run=False, auto_4c_revive=True)
+        runner._capture_for_matching = Mock()
+        runner._sleep_interruptible = Mock()
+        dialog = ReviveDialog((), None, None, 15)
+        with patch("tasks.combat_4c.time.monotonic", return_value=0.), \
+             patch("tasks.combat_4c.read_revive_dialog", return_value=None):
+            self.assertFalse(runner._revive_4c_character(dialog, 20.))
+        controller.press_key.assert_called_once_with("ESC", 70)

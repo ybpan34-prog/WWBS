@@ -53,10 +53,12 @@ from combat_rotation import ACTION_SPECS, COMBAT_MODES, SLOT_NAMES, SWITCH_ACTIO
 from combat_seed import decode_seed, export_seed, import_seed
 from seed_library import (
     MAX_AUTHOR_LENGTH,
+    MAX_DESCRIPTION_LENGTH,
     download_seed,
     like_seed,
     load_seed_likes,
     normalize_author,
+    normalize_description,
     save_seed_likes,
     search_seeds,
     upload_seed,
@@ -4137,6 +4139,23 @@ class App:
         author_entry.pack(side=LEFT, fill=X, expand=True, padx=8)
         author_entry.configure(validate='key', validatecommand=(
             dialog.register(lambda value: len(value) <= MAX_AUTHOR_LENGTH), '%P'))
+        desc_header = Frame(body, bg=COLORS['panel'])
+        desc_header.pack(fill=X, pady=(6, 0))
+        Label(desc_header, text=f'简介（选填，最多{MAX_DESCRIPTION_LENGTH}字）', bg=COLORS['panel']).pack(side=LEFT)
+        desc_count = StringVar(value=f'0/{MAX_DESCRIPTION_LENGTH}')
+        Label(desc_header, textvariable=desc_count, bg=COLORS['panel'], fg=COLORS['muted']).pack(side=RIGHT)
+        desc_text = Text(
+            body, height=3, wrap='word', font=(FONT_FAMILY, 9),
+            bg=COLORS['panel_alt'], fg=COLORS['text'], insertbackground=COLORS['text'],
+            relief='flat', bd=0, highlightthickness=1,
+            highlightbackground=COLORS['line'], highlightcolor=COLORS['primary'], padx=8, pady=5,
+        )
+        desc_text.pack(fill=X, pady=(4, 0))
+        def _update_desc_count(_event=None):
+            raw = desc_text.get('1.0', 'end-1c')
+            length = len(raw.replace('\r\n', '\n').replace('\r', '\n').strip())
+            desc_count.set(f'{length}/{MAX_DESCRIPTION_LENGTH}')
+        desc_text.bind('<KeyRelease>', _update_desc_count)
         preview = Frame(body, bg=COLORS["panel"])
         preview.pack(fill=X)
         def refresh_preview(*_args):
@@ -4187,12 +4206,14 @@ class App:
                 return
             try:
                 signature = normalize_author(author.get())
+                desc = normalize_description(desc_text.get('1.0', 'end-1c'))
             except ValueError as exc:
                 status.set(str(exc))
                 return
             public_author = f'\n公开署名为「{signature}」。' if signature else ''
+            public_desc = f'\n包含作者简介（{len(desc)} 字）。' if desc else ''
             if not messagebox.askyesno(
-                '上传种子', f'上传【{state["name"]}】后，其他人可以按名称搜索和下载。{public_author}\n是否上传？',
+                '上传种子', f'上传【{state["name"]}】后，其他人可以按名称搜索和下载。{public_author}{public_desc}\n是否上传？',
                 parent=dialog, default='no',
             ):
                 return
@@ -4205,7 +4226,11 @@ class App:
                 else:
                     status.set('上传成功，其他人可以搜索此名称。')
 
-            self._seed_library_job(dialog, status, lambda: upload_seed(seed, author=signature), uploaded)
+            if desc:
+                work = lambda: upload_seed(seed, author=signature, description=desc)
+            else:
+                work = lambda: upload_seed(seed, author=signature)
+            self._seed_library_job(dialog, status, work, uploaded)
         self._ui_button(footer, text="关闭", command=dialog.destroy).pack(side=RIGHT)
         self._ui_button(footer, text="复制种子", command=copy, style="Primary.TButton").pack(side=RIGHT, padx=8)
         self._ui_button(footer, text='生成种子', command=generate).pack(side=RIGHT, padx=8)
@@ -4341,6 +4366,51 @@ class App:
             heart = '♥' if item['id'] in liked_ids else '♡'
             return f'{heart} {likes}'
 
+        def show_description(item: dict):
+            prev = getattr(dialog, '_desc_popup', None)
+            if prev is not None:
+                try:
+                    if prev.winfo_exists():
+                        prev.destroy()
+                except TclError:
+                    pass
+            popup = Toplevel(dialog)
+            dialog._desc_popup = popup
+            popup.title(f"{item['name']} · 简介")
+            popup.transient(dialog)
+            popup.resizable(False, False)
+            if APP_ICON.exists():
+                try:
+                    popup.iconbitmap(str(APP_ICON))
+                except Exception:
+                    pass
+            box = Frame(popup, padx=22, pady=18, bg=COLORS['panel'])
+            box.pack(fill=BOTH, expand=True)
+            Label(box, text=item['name'], font=(FONT_FAMILY, 13, 'bold'),
+                  bg=COLORS['panel'], fg=COLORS['text'], anchor='w').pack(fill=X)
+            author_name = item.get('author')
+            if isinstance(author_name, str) and author_name:
+                Label(box, text=f'作者：{author_name}', font=(FONT_FAMILY, 9),
+                      bg=COLORS['panel'], fg=COLORS['muted'], anchor='w').pack(fill=X, pady=(4, 0))
+            desc_value = item.get('description')
+            has_desc = isinstance(desc_value, str) and bool(desc_value.strip())
+            body_text = desc_value.strip() if has_desc else '作者暂未填写简介。'
+            viewer = Text(
+                box, width=42, height=7, wrap='word', font=(FONT_FAMILY, 10),
+                bg=COLORS['panel_alt'], fg=COLORS['text'] if has_desc else COLORS['muted'],
+                relief='flat', bd=0, highlightthickness=1, highlightbackground=COLORS['line'],
+                padx=10, pady=8,
+            )
+            viewer.insert('1.0', body_text)
+            viewer.configure(state='disabled')
+            viewer.pack(fill=BOTH, expand=True, pady=(12, 12))
+            self._ui_button(box, text='关闭', width=10, command=popup.destroy).pack(anchor='e')
+            popup.bind('<Escape>', lambda _event: popup.destroy())
+            popup.update_idletasks()
+            x = max(0, (popup.winfo_screenwidth() - popup.winfo_width()) // 2)
+            y = max(0, (popup.winfo_screenheight() - popup.winfo_height()) // 2)
+            popup.geometry(f'{x:+d}{y:+d}')
+
         def render_cards():
             render_char_bar()
             if selected_chars:
@@ -4356,21 +4426,9 @@ class App:
                 shell, content = self._rounded_panel(cards, padding=14, color=COLORS['panel'],
                                                       outer_color=COLORS['panel_alt'])
                 shell.pack(fill=X, pady=(0, 10))
-                self._ui_button(content, text='下载并导入', width=13, style='Primary.TButton',
-                                command=lambda record=item: download(record)).pack(side=RIGHT, padx=(8, 0))
-                like_btn = self._ui_button(content, text=_like_button_text(item), width=7,
-                                           command=lambda record=item: toggle_like(record))
-                like_btn.pack(side=RIGHT, padx=(8, 0))
-                item['_like_btn'] = like_btn
-                chars = rotation_characters(item['name'])
-                if chars:
-                    portrait_row = self._rotation_portrait_row(content, item['name'], COLORS['panel'], size=34)
-                    portrait_row.pack(side=RIGHT, padx=(10, 0))
-                    for ch_name, icon_widget in zip(chars, portrait_row.winfo_children()):
-                        icon_widget.configure(cursor='hand2')
-                        icon_widget.bind('<Button-1>', lambda _e, cname=ch_name: _toggle_char(cname))
+                content.columnconfigure(0, weight=1)
                 info = Frame(content, bg=COLORS['panel'])
-                info.pack(side=LEFT, fill=X, expand=True)
+                info.grid(row=0, column=0, rowspan=2, sticky='nsew')
                 title = Label(info, text=item['name'], font=(FONT_FAMILY, 12, 'bold'),
                               anchor='w', justify=LEFT, bg=COLORS['panel'], fg=COLORS['text'])
                 title.pack(fill=X)
@@ -4380,6 +4438,21 @@ class App:
                 details.pack(fill=X, pady=(6, 0))
                 details.bind('<Configure>', lambda event, label=details: label.configure(wraplength=max(80, event.width-4)))
                 item['_details_label'] = details
+                chars = rotation_characters(item['name'])
+                if chars:
+                    portrait_row = self._rotation_portrait_row(content, item['name'], COLORS['panel'], size=34)
+                    portrait_row.grid(row=0, column=1, rowspan=2, sticky='e', padx=(10, 0))
+                    for ch_name, icon_widget in zip(chars, portrait_row.winfo_children()):
+                        icon_widget.configure(cursor='hand2')
+                        icon_widget.bind('<Button-1>', lambda _e, cname=ch_name: _toggle_char(cname))
+                like_btn = self._ui_button(content, text=_like_button_text(item), width=7,
+                                           command=lambda record=item: toggle_like(record))
+                like_btn.grid(row=0, column=2, rowspan=2, sticky='e', padx=(8, 0))
+                item['_like_btn'] = like_btn
+                self._ui_button(content, text='下载并导入', width=13, style='Primary.TButton',
+                                command=lambda record=item: download(record)).grid(row=0, column=3, sticky='e', padx=(8, 0))
+                self._ui_button(content, text='简介', width=13,
+                                command=lambda record=item: show_description(record)).grid(row=1, column=3, sticky='e', padx=(8, 0), pady=(6, 0))
                 self._bind_mousewheel_tree(shell, cards._seed_canvas)
             cards._seed_canvas.yview_moveto(0)
             if filtered:
@@ -6957,6 +7030,53 @@ class App:
         except (AttributeError, OSError):
             return False
 
+    def _close_nonblocking_notice(self) -> None:
+        window = getattr(self, "_active_notice_window", None)
+        self._active_notice_window = None
+        if window is not None:
+            try:
+                if window.winfo_exists():
+                    window.destroy()
+            except TclError:
+                pass
+
+    def _show_nonblocking_notice(self, title: str, message: str) -> None:
+        """Show a completion notice without blocking Tk's event loop or hotkeys."""
+        self._close_nonblocking_notice()
+        window = Toplevel(self.root)
+        self._active_notice_window = window
+        window.title(title)
+        window.resizable(False, False)
+        window.transient(self.root)
+        if APP_ICON.exists():
+            try:
+                window.iconbitmap(str(APP_ICON))
+            except Exception:
+                pass
+        try:
+            window.attributes("-topmost", True)
+        except TclError:
+            pass
+        container = Frame(window, padx=24, pady=18, bg=COLORS["panel"])
+        container.pack(fill=BOTH, expand=True)
+        Label(
+            container,
+            text=message,
+            font=(FONT_FAMILY, 11),
+            fg=COLORS["text"],
+            bg=COLORS["panel"],
+            wraplength=380,
+            justify=LEFT,
+        ).pack(anchor="w", pady=(0, 14))
+        self._ui_button(container, text="确定", command=self._close_nonblocking_notice, width=10).pack(anchor="e")
+        window.bind("<Escape>", lambda _event: self._close_nonblocking_notice())
+        window.bind("<Return>", lambda _event: self._close_nonblocking_notice())
+        window.protocol("WM_DELETE_WINDOW", self._close_nonblocking_notice)
+        window.update_idletasks()
+        x = max(0, (window.winfo_screenwidth() - window.winfo_width()) // 2)
+        y = max(0, (window.winfo_screenheight() - window.winfo_height()) // 2)
+        window.geometry(f"{x:+d}{y:+d}")
+
     def _show_about(self) -> None:
         window = Toplevel(self.root)
         window.title("关于 wwbs")
@@ -8527,6 +8647,7 @@ class App:
             'boss_challenge': copy.deepcopy(getattr(self, '_boss_challenge_run', {}))}
         self._last_task_started_at = time.monotonic()
         self._manual_stop_requested = False
+        self._close_nonblocking_notice()
         if len(tasks) == 1:
             task = tasks[0]
             self.template_status.set(
@@ -8591,7 +8712,7 @@ class App:
                 False,
                 notice=lambda message: self.root.after(
                     0,
-                    lambda text=message: messagebox.showinfo("提示", text, parent=self.root),
+                    lambda text=message: self._show_nonblocking_notice("提示", text),
                 ),
                 warning=lambda message: self.root.after(
                     0, lambda text=message: self._pet_feedback('waiting', text, 12000),

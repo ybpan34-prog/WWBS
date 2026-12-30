@@ -20,14 +20,15 @@ ALIASES = {
     "琳": "琳奈", "洛可": "洛可可", "洛瑟": "洛瑟菈", "露帕": "露帕",
     "莫": "莫宁", "莫特": "莫特斐", "千": "千咲", "清": "清宵", "散": "散华",
     "守": "守岸人", "守岸": "守岸人", "穗": "穗穗", "锁": "锁暝",
-    "维": "维里奈", "维里": "维里奈", "西": "西格莉卡", "夏": "夏空",
+    "维": "维里奈", "维里": "维里奈", "维神": "维里奈", "西": "西格莉卡", "夏": "夏空",
     "吟": "吟霖", "尤": "尤诺", "月": "尤诺", "赞": "赞妮", "长": "长离",
     "折": "折枝", "暗": "漂泊者·湮灭", "暗主": "漂泊者·湮灭",
     "光主": "漂泊者·衍射", "风主": "漂泊者·气动",
     "电": "漂泊者·导电", "电主": "漂泊者·导电", "导电主": "漂泊者·导电",
 }
 TRADITIONAL = str.maketrans("緋維愛彌達婭諾蘭電鎖暝滅氣華長吟讚鑒奧燈羅貝", "绯维爱弥达娅诺兰电锁暝灭气华长吟赞鉴奥灯罗贝")
-SUFFIX = re.compile(r"\s*[\d(\[【（]|\s*(?:战歌|高链|低链|单人|双人|进阶|测试|毕业|低配|满链|充能|循环|导入|排轴|速刷|轴)")
+SUFFIX = re.compile(r"\s*[\d(\[【（]|\s*(?:战歌|高链|低链|单人|双人|进阶|测试|毕业|低配|满链|充能|循环|导入|排轴|速刷|轴|草稿|高练度|低练度|专用|自用|刷)")
+INLINE_CHAIN = re.compile(r"(?:\d+(?:[/+＋]\d+)*\s*链|\d+(?:[/+＋]\d+)*)")
 SEPARATORS = re.compile(r"[\s+＋/、,，]+")
 
 
@@ -43,21 +44,36 @@ def _tokens():
     return names, re.compile("|".join(map(re.escape, sorted(names, key=len, reverse=True))))
 
 
-@lru_cache(maxsize=256)
-def rotation_characters(title):
-    """The title lists party positions 1–3, independently of the turn order."""
-    title = normalize("NFKC", title).translate(TRADITIONAL).strip()
-    title = SUFFIX.split(title, maxsplit=1)[0]
-    title = SEPARATORS.sub("", title)
-    names, tokens = _tokens()
+def _match_squad(text, names, tokens):
     squad = []
-    while title and len(squad) < 3:
-        match = tokens.match(title)
+    while text and len(squad) < 3:
+        match = tokens.match(text)
         if not match:
             return ()
         squad.append(names[match[0]])
-        title = title[match.end():]
-    return tuple(squad) if not title and len(set(squad)) == len(squad) else ()
+        text = text[match.end():]
+    return tuple(squad) if not text and len(set(squad)) == len(squad) else ()
+
+
+@lru_cache(maxsize=256)
+def rotation_characters(title):
+    """The title lists party positions 1–3, independently of the turn order."""
+    normalized = normalize("NFKC", title).translate(TRADITIONAL).strip()
+    names, tokens = _tokens()
+    strict = SEPARATORS.sub("", SUFFIX.split(normalized, maxsplit=1)[0])
+    squad = _match_squad(strict, names, tokens)
+    if squad:
+        return squad
+    # Support titles with leading/inline constellation numbers (e.g. "6清3莫刷4C", "21弗维4c", "4/6链绯雪刷4C").
+    cleaned = re.split(r"[\(\[【（]", normalized, maxsplit=1)[0]
+    cleaned = re.split(
+        r"(?:刷\s*\d*\s*[cC]?|\d+\s*[cC]|草稿|高练度|低练度|专用|自用|战歌|高链|低链|单人|双人|进阶|测试|毕业|低配|满链|充能|循环|导入|排轴|速刷|轴)",
+        cleaned,
+        maxsplit=1,
+    )[0]
+    cleaned = INLINE_CHAIN.sub("", cleaned)
+    cleaned = SEPARATORS.sub("", cleaned)
+    return _match_squad(cleaned, names, tokens)
 
 
 @lru_cache(maxsize=256)

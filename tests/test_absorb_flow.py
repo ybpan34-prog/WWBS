@@ -66,31 +66,40 @@ class AbsorbFlowTests(unittest.TestCase):
             runner.controller.move_mouse_relative.assert_not_called()
             runner.controller.wheel_at.assert_not_called()
 
-    def test_search_recenters_and_walks_backward_before_forward(self):
+    def test_search_recenters_turns_full_circle_and_absorbs_when_seen(self):
         with tempfile.TemporaryDirectory() as directory:
+            screen = self.screen(directory)
+            screen.rename(screen.parent / "_runtime_screenshot.png")
             runner = app.TaskRunner(Mock(), Mock(), dry_run=False)
             events = []
-            runner._capture_4c_absorb_prompt = Mock(side_effect=[(None, "")]*8 + [(Mock(), "absorb")])
+            runner._capture_4c_absorb_prompt = Mock(side_effect=[(None, "")] * 4 + [(Mock(), "absorb")])
             runner._absorb_4c_echo = Mock(return_value=True)
             runner._sleep_interruptible = Mock()
             runner.controller.middle_click.side_effect = lambda: events.append("center")
-            runner.controller.press_keys.side_effect = lambda keys, ms: events.append((keys[0], ms))
-            with patch("tasks.combat_4c.APP_DIR", Path(directory)), patch(
-                    "tasks.combat_4c.time.monotonic", side_effect=[0, 3]):
+            runner.controller.move_mouse_relative.side_effect = lambda dx, dy: events.append((dx, dy))
+            with patch("tasks.combat_4c.APP_DIR", screen.parent), \
+                    patch("tasks.combat_4c.time.time", return_value=0.0), \
+                    patch("tasks.combat_4c.time.monotonic", side_effect=[0, 3]):
                 self.assertTrue(runner._collect_4c_reward(1))
-            self.assertEqual(events, ["center"] + [("S", 200)]*5 + [("W", 200)])
+            self.assertEqual(events, ["center", (380, 0), (380, 0), (380, 0), (380, 0)])
             runner._absorb_4c_echo.assert_called_once()
-            runner.controller.move_mouse_relative.assert_not_called()
+            runner.controller.press_keys.assert_not_called()
 
-    def test_no_prompt_completes_bounded_search_without_pressing_f(self):
-        runner = app.TaskRunner(Mock(), Mock(), dry_run=False)
-        runner._capture_4c_absorb_prompt = Mock(return_value=(None, ""))
-        runner._sleep_interruptible = Mock()
-        with patch("tasks.combat_4c.time.monotonic", side_effect=[0, 3]):
-            self.assertFalse(runner._collect_4c_reward(1))
-        self.assertEqual(runner.controller.press_keys.call_count, 20)
-        runner.controller.press_key.assert_not_called()
-        runner.controller.release_keys.assert_called()
+    def test_no_prompt_after_full_circle_returns_false_to_restart_immediately(self):
+        with tempfile.TemporaryDirectory() as directory:
+            screen = self.screen(directory)
+            screen.rename(screen.parent / "_runtime_screenshot.png")
+            runner = app.TaskRunner(Mock(), Mock(), dry_run=False)
+            runner._capture_4c_absorb_prompt = Mock(return_value=(None, ""))
+            runner._sleep_interruptible = Mock()
+            with patch("tasks.combat_4c.APP_DIR", screen.parent), \
+                    patch("tasks.combat_4c.time.time", return_value=0.0), \
+                    patch("tasks.combat_4c.time.monotonic", side_effect=[0, 3]):
+                self.assertFalse(runner._collect_4c_reward(1))
+            self.assertEqual(runner.controller.move_mouse_relative.call_count, 8)
+            runner.controller.press_keys.assert_not_called()
+            runner.controller.press_key.assert_not_called()
+            runner.controller.release_keys.assert_called()
 
     def test_unchanged_absorb_prompt_retries_once(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -123,6 +132,47 @@ class AbsorbFlowTests(unittest.TestCase):
                 runner._collect_4c_reward(1)
             runner.controller.press_keys.assert_not_called()
             runner.controller.press_key.assert_not_called()
+
+    def test_absorb_every_n_cycles_skips_intermediate_rounds_and_absorbs_last(self):
+        runner = app.TaskRunner(Mock(), Mock(), dry_run=False, max_cycles=5, skip_4c_absorb=False, absorb_4c_every=3)
+        absorbed_cycles = []
+        runner._run_4c_battle = Mock()
+        runner._collect_4c_reward = Mock(side_effect=lambda c: absorbed_cycles.append(c) or True)
+        runner._restart_4c_challenge = Mock()
+        runner._run_4c_combat(app.Step(action="combat_4c", text="domain"))
+        self.assertEqual(absorbed_cycles, [3, 5])
+
+    def test_gold_echo_hologram_detector_locks_tall_gold_and_ignores_floor_strips(self):
+        with tempfile.TemporaryDirectory() as directory:
+            # 1. Tall glowing gold Echo on the right (x=1520..1580, y=140..360)
+            pos = Path(directory) / "echo_pos.png"
+            img = Image.new("RGB", (1920, 1080), (20, 28, 36))
+            for y in range(140, 360):
+                for x in range(1520, 1580):
+                    img.putpixel((x, y), (250, 210, 85))
+            img.save(pos)
+            pt = app.TaskRunner._find_4c_echo_hologram(pos)
+            self.assertIsNotNone(pt)
+            self.assertTrue(1500 <= pt[0] <= 1600)
+
+            # 2. Horizontal gold floor strip below y=600 -> must return None
+            neg = Path(directory) / "echo_floor.png"
+            img2 = Image.new("RGB", (1920, 1080), (20, 28, 36))
+            for y in range(620, 740):
+                for x in range(300, 1400):
+                    img2.putpixel((x, y), (220, 180, 70))
+            img2.save(neg)
+            self.assertIsNone(app.TaskRunner._find_4c_echo_hologram(neg))
+
+    def test_wipe_retry_repeats_failed_round_and_caps_at_three(self):
+        runner = app.TaskRunner(Mock(), Mock(), dry_run=False, max_cycles=1, skip_4c_absorb=True, auto_4c_revive=True)
+        calls = [0]
+        def fake_battle(*_args, **_kwargs):
+            calls[0] += 1
+            runner._4c_wipe_retry = calls[0] == 1
+        runner._run_4c_battle = Mock(side_effect=fake_battle)
+        runner._run_4c_combat(app.Step(action="combat_4c", text="domain"))
+        self.assertEqual(calls[0], 2)
 
 
 if __name__ == "__main__":

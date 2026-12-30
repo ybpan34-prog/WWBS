@@ -81,6 +81,21 @@ class SeedLibraryClientTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'检查网络'):
             search_seeds(opener=Mock(side_effect=urllib.error.URLError('timeout')))
 
+    def test_upload_description_validation_and_health_guard(self):
+        seed = export_seed(default_store()['presets'][0], seed_name='默认战斗轴')
+        desc = '四链可删掉奶妈轴\n大卡直接开局'
+        opened = Mock(side_effect=[
+            response({'authorNames': True, 'descriptions': True}),
+            response({'item': {'id': 'a'*24, 'name': '默认战斗轴', 'author': '作者', 'description': desc}}),
+        ])
+        upload_seed(seed, author='作者', description='  ' + desc + '\r\n', opener=opened)
+        self.assertEqual(json.loads(opened.call_args_list[1].args[0].data),
+                         {'seed': seed, 'author': '作者', 'description': desc})
+        with self.assertRaisesRegex(RuntimeError, '简介'):
+            upload_seed(seed, description='说明', opener=Mock(return_value=response({'authorNames': True})))
+        with self.assertRaisesRegex(ValueError, '200'):
+            upload_seed(seed, description='字' * 201, opener=Mock())
+
 
 if __name__=='__main__':
     unittest.main()
