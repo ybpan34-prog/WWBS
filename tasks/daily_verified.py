@@ -208,10 +208,31 @@ class VerifiedDailyNavigation(Daily154Navigation):
             return None
         with Image.open(path) as source:
             image = source.convert('RGB')
-        # Avoid invoking Windows OCR on dark scene-transition / loading frames.
-        if float(np.asarray(image.resize((64, 36)).convert('L')).mean()) < 45:
-            return None
         width, height = image.size
+        # Require a pale filled button pill before invoking Windows OCR so dark
+        # or artwork loading screens never spend seconds OCR-ing progress bars.
+        rgb = np.asarray(image)
+        x1, x2, y1, y2 = round(width*.76), round(width*.98), round(height*.86), round(height*.97)
+        area = rgb[y1:y2, x1:x2]
+        pale = (area.min(axis=2) > 155) & (area.max(axis=2)-area.min(axis=2) < 100)
+        rows = np.flatnonzero(pale.mean(axis=1) > .55)
+        if not len(rows):
+            return None
+        groups = np.split(rows, np.flatnonzero(np.diff(rows) > 2)+1)
+        pill_center = None
+        for group in groups:
+            if not height*.028 <= len(group) <= height*.10:
+                continue
+            columns = np.flatnonzero(pale[group[0]:group[-1]+1].mean(axis=0) > .55)
+            if not len(columns) or columns[-1]-columns[0] < width*.12:
+                continue
+            button = area[group[0]:group[-1]+1, columns[0]:columns[-1]+1]
+            ink = float((button.max(axis=2) < 110).mean())
+            if .01 < ink < .25:
+                pill_center = x1+int((columns[0]+columns[-1])//2), y1+int((group[0]+group[-1])//2)
+                break
+        if pill_center is None:
+            return None
         # The third character's portrait/name ends above this bottom strip.
         left, top = round(width*.76), round(height*.86)
         cropped = image.crop((left, top, round(width*.99), round(height*.99)))
@@ -230,27 +251,7 @@ class VerifiedDailyNavigation(Daily154Navigation):
                 if self._ocr is not None:
                     self._ocr.close()
                     object.__setattr__(self, '_ocr', None)
-        # A fallback is restricted to the known post-zone-selection step and
-        # requires a distinct, text-bearing pale button, not an arbitrary point.
-        rgb = np.asarray(image)
-        x1, x2, y1, y2 = round(width*.76), round(width*.98), round(height*.86), round(height*.97)
-        area = rgb[y1:y2, x1:x2]
-        pale = (area.min(axis=2) > 155) & (area.max(axis=2)-area.min(axis=2) < 100)
-        rows = np.flatnonzero(pale.mean(axis=1) > .55)
-        if not len(rows):
-            return None
-        groups = np.split(rows, np.flatnonzero(np.diff(rows) > 2)+1)
-        for group in groups:
-            if not height*.028 <= len(group) <= height*.10:
-                continue
-            columns = np.flatnonzero(pale[group[0]:group[-1]+1].mean(axis=0) > .55)
-            if not len(columns) or columns[-1]-columns[0] < width*.12:
-                continue
-            button = area[group[0]:group[-1]+1, columns[0]:columns[-1]+1]
-            ink = float((button.max(axis=2) < 110).mean())
-            if .01 < ink < .25:
-                return x1+int((columns[0]+columns[-1])//2), y1+int((group[0]+group[-1])//2)
-        return None
+        return pill_center
 
     def _tap_start(self, path):
         point = self._start_target(path)
@@ -478,7 +479,9 @@ class VerifiedDailyNavigation(Daily154Navigation):
             next_restart = time.monotonic()+1.8
             restarts = 1
             while time.monotonic() < deadline and not self.stop_event.is_set():
-                self._capture_for_matching(path)
+                if self._capture_for_matching(path, loading=True) is False:
+                    self._sleep_interruptible(.15)
+                    continue
                 if self.stop_event.is_set():
                     return False
                 prompt = self._match(path, 'insufficient_continue.png', .82)
@@ -503,8 +506,15 @@ class VerifiedDailyNavigation(Daily154Navigation):
         elif template_name == 'exit_instance.png':
             def recover(path):
                 return self._tap(self._ratio_point(path, .657, .628)) if self._daily_exit_confirmation_present(path) else False
-            self._exit_verified = self._checks.transition('退出副本并回到大世界', self._world, source_action,
-                                                         timeout=45, recovery=recover)
+            try:
+                self._exit_verified = self._checks.transition(
+                    '退出副本并回到大世界', self._world, source_action,
+                    timeout=75, recovery=recover,
+                    capture=lambda path: self._capture_for_matching(path, loading=True),
+                )
+            except RuntimeError as exc:
+                from tasks.models import TaskSafetyStop
+                raise TaskSafetyStop(f'两轮无音区已完成，退出副本复核未通过，已停止以免重复挑战消耗体力：{exc}') from exc
             return self._exit_verified
         elif template_name == 'one_click_claim.png':
             def claim_finished(path):

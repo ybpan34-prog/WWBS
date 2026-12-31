@@ -155,13 +155,13 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
                 return self._run_task_once(task)
             except TaskSafetyStop:
                 raise
-            except (RuntimeError, OSError):
+            except (RuntimeError, OSError) as exc:
                 if self.stop_event.is_set():
                     return
                 if self.dry_run or attempt or any(step.action == "wuwu_post" for step in task.steps):
                     raise
                 message = f"「{task.name}」正在从当前画面重试。"
-                self.log(message)
+                self.log(f"{message} 原因：{exc}")
                 self.warning(message)
 
     def _run_task_once(self, task: WeeklyTask) -> None:

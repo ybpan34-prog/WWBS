@@ -412,7 +412,15 @@ class DailyVerifiedTests(unittest.TestCase):
         runner._sleep_interruptible = Mock()
         nav._click_daily_template('exit_instance.png', 'exit')
         self.assertEqual(runner._capture_for_matching.call_count, 2)
+        self.assertTrue(runner._capture_for_matching.call_args.kwargs.get('loading'))
         runner.controller.tap.assert_not_called()
+
+    def test_exit_instance_timeout_raises_safety_stop_without_retrying_daily(self):
+        from tasks.models import TaskSafetyStop
+        nav, runner = self.navigation()
+        nav._checks.transition = Mock(side_effect=RuntimeError('退出超时'))
+        with self.assertRaises(TaskSafetyStop):
+            nav._click_daily_template('exit_instance.png', 'exit')
 
     def test_start_button_detector_rejects_world_and_tacet_list(self):
         nav, runner = self.navigation()
