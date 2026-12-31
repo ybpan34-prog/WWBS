@@ -146,8 +146,7 @@ class TemplateMatcher:
             dtype=np.float64,
         ) / 255.0
 
-        with Image.open(template_path) as source:
-            template_image = source.convert("L")
+        template_image = _load_template_gray(template_path, template_path.stat().st_mtime_ns)
         if template_crop is not None:
             crop_left, crop_top, crop_right, crop_bottom = template_crop
             crop_left = max(0, min(template_image.width - 1, int(crop_left)))
@@ -178,6 +177,12 @@ class TemplateMatcher:
         if result.score < threshold:
             raise RuntimeError(f"未找到模板 {template_name}，最高相似度 {result.score:.3f}，阈值 {threshold:.3f}")
         return result
+
+
+@lru_cache(maxsize=64)
+def _load_template_gray(path: Path, modified_ns: int) -> Image.Image:
+    with Image.open(path) as source:
+        return source.convert("L").copy()
 
 
 def _load_rgb(path: Path) -> np.ndarray:

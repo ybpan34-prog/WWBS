@@ -43,6 +43,10 @@ class LaunchTests(unittest.TestCase):
         screen.paste('#ffda84',(2,286,5,310))
         self.assertEqual(check(),('启动游戏',(1382,848)))
         add('event',(462,204))
+        self.assertEqual(check(),('启动游戏',(1382,848)))
+        # When the launch button is dimmed/blocked by a popup, close the popup first.
+        screen.paste('#885511',(1260,824,1500,870))
+        add('start',(1342,831))
         self.assertIsNone(check()[1])
         add('close',(1325,181))
         self.assertEqual(check(),('关闭版本活动',(1347,197)))

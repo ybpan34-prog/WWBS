@@ -208,6 +208,9 @@ class VerifiedDailyNavigation(Daily154Navigation):
             return None
         with Image.open(path) as source:
             image = source.convert('RGB')
+        # Avoid invoking Windows OCR on dark scene-transition / loading frames.
+        if float(np.asarray(image.resize((64, 36)).convert('L')).mean()) < 45:
+            return None
         width, height = image.size
         # The third character's portrait/name ends above this bottom strip.
         left, top = round(width*.76), round(height*.86)
@@ -366,6 +369,8 @@ class VerifiedDailyNavigation(Daily154Navigation):
         return super()._confirm_daily_exit_if_present(timeout)
 
     def _collect_daily_activity_rewards(self):
+        if self.stop_event.is_set():
+            return
         self.log('    无音区结算完成，进入活跃行迹领取任务与里程碑奖励。')
         direct = getattr(self, '_exit_verified', False)
         self._exit_verified = False
@@ -418,6 +423,8 @@ class VerifiedDailyNavigation(Daily154Navigation):
         self._close_page()
 
     def _collect_daily_battlepass_rewards(self):
+        if self.stop_event.is_set():
+            return
         if not self._open_terminal_destination('先约电台'):
             return
         for tab, label in ((2, '电台任务一键领取'), (1, '大众频道一键领取')):
@@ -565,6 +572,8 @@ class VerifiedDailyNavigation(Daily154Navigation):
             lambda path: self._daily_battlepass_tab_selected(path, tab), select)
 
     def _continue_daily_into_weekly_travel(self):
+        if self.stop_event.is_set():
+            return
         self.log('    电台领取结束，返回索拉指南复核周常完成情况。')
         if self.stop_event.is_set() or not self._open_terminal_destination('索拉指南'):
             return

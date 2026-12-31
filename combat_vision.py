@@ -5,7 +5,7 @@ from functools import lru_cache
 import numpy as np
 from PIL import Image
 
-from image_matcher import TemplateMatcher, _match_single_scale_gray
+from image_matcher import TemplateMatcher, _match_single_scale_gray, cv2
 
 
 def enemy_health_bar_present(image: Image.Image) -> bool:
@@ -42,9 +42,9 @@ def _badge_template(path: Path, modified_ns: int, scale: float) -> np.ndarray:
         return np.asarray(image.resize(size, Image.Resampling.BILINEAR), dtype=np.float64)/255.
 
 
-def active_character_slot(screenshot: Path, matcher: TemplateMatcher) -> int | None:
-    with Image.open(screenshot) as image:
-        width, height = image.size
+def active_character_slot(screenshot: Path, matcher: TemplateMatcher, *, image: Image.Image | None = None) -> int | None:
+    def _scan(frame: Image.Image) -> list[int]:
+        width, height = frame.size
         game_height = min(height, round(width*9/16))
         titlebar = max(0, height-game_height)
         scale = game_height/1080
@@ -54,16 +54,29 @@ def active_character_slot(screenshot: Path, matcher: TemplateMatcher) -> int | N
             y = titlebar+game_height*fraction
             region = (max(0, round(width-225*scale)), max(0, round(y-28*scale)),
                       min(width, round(width-140*scale)), min(height, round(y+28*scale)))
-            crop = np.asarray(image.crop(region).convert('L'), dtype=np.float64)/255.
+            gray = np.asarray(frame.crop(region).convert('L'), dtype=np.float32)/255.
+            if float(gray.std()) < 0.01:
+                continue
             path = matcher.templates_dir / f'slot_{slot}.png'
             modified_ns = path.stat().st_mtime_ns
             for candidate in (scale, scale*.97, scale*1.03):
                 template = _badge_template(path, modified_ns, candidate)
-                if template.shape[0] >= crop.shape[0] or template.shape[1] >= crop.shape[1]:
+                if template.shape[0] >= gray.shape[0] or template.shape[1] >= gray.shape[1]:
                     continue
-                if _match_single_scale_gray(crop, template).score >= .88:
+                if cv2 is not None:
+                    score = float(cv2.matchTemplate(gray, template.astype(np.float32, copy=False), cv2.TM_CCOEFF_NORMED).max())
+                else:
+                    score = _match_single_scale_gray(gray.astype(np.float64), template).score
+                if score >= .88:
                     inactive.append(slot)
                     break
+        return inactive
+
+    if image is not None:
+        inactive = _scan(image)
+    else:
+        with Image.open(screenshot) as opened:
+            inactive = _scan(opened)
     if len(inactive) != 2:
         return None  # Hidden HUD, dead characters, or an ambiguous transition.
     return next(slot for slot in (1, 2, 3) if slot not in inactive)

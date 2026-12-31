@@ -208,7 +208,17 @@ class ClientWindowController:
         from image_matcher import TemplateMatcher
         if not hasattr(self, '_role_matcher'):
             self._role_matcher = TemplateMatcher(Path(__file__).resolve().parent / 'templates' / 'roles')
-        return active_character_slot(screenshot_path, self._role_matcher)
+        cached = getattr(self, '_last_saved_capture', None)
+        cached_image = None
+        if cached is not None:
+            try:
+                path = Path(screenshot_path)
+                st = path.stat()
+                if cached[0] == str(path.resolve()) and cached[1] == st.st_mtime_ns and cached[2] == st.st_size:
+                    cached_image = cached[3]
+            except OSError:
+                pass
+        return active_character_slot(screenshot_path, self._role_matcher, image=cached_image)
 
     def press_binding(self, binding: str, duration_ms: int = 80) -> None:
         if self._input_stopped():
@@ -446,7 +456,7 @@ class ClientWindowController:
         ):
             if foreground_only:
                 with exclude_rotation_overlay():
-                    image = ImageGrab.grab(bbox=bbox, all_screens=True).convert("RGB")
+                    image = self._grab_desktop_rgb(bbox)
                 if not self.is_foreground() or bbox != self._client_bbox():
                     raise ClickTargetChanged('截图期间游戏窗口位置或焦点已变化。')
                 if not self._capture_has_content(image):
@@ -462,9 +472,58 @@ class ClientWindowController:
             image = image.resize(expected_size, Image.Resampling.BILINEAR)
         self.last_capture_size = image.size
         self.last_capture_method = method
-        image.save(target)
-        self.last_capture_path = Path(target)
+        target_path = Path(target)
+        image.save(target_path, format="PNG", compress_level=1)
+        try:
+            st = target_path.stat()
+            self._last_saved_capture = (str(target_path.resolve()), st.st_mtime_ns, st.st_size, image)
+        except OSError:
+            self._last_saved_capture = None
+        self.last_capture_path = target_path
         return method
+
+    @staticmethod
+    def _grab_desktop_rgb(bbox: tuple[int, int, int, int]) -> Image.Image:
+        left, top, right, bottom = bbox
+        width, height = right - left, bottom - top
+        if width > 0 and height > 0:
+            gdi32 = ctypes.windll.gdi32
+            hdc = user32.GetDC(0)
+            if hdc:
+                mem = gdi32.CreateCompatibleDC(hdc)
+                bmp = gdi32.CreateCompatibleBitmap(hdc, width, height) if mem else 0
+                old = gdi32.SelectObject(mem, bmp) if bmp else 0
+                try:
+                    if mem and bmp and gdi32.BitBlt(mem, 0, 0, width, height, hdc, left, top, 0x00CC0020):
+                        class _BITMAPINFOHEADER(ctypes.Structure):
+                            _fields_ = [
+                                ("biSize", wintypes.DWORD),
+                                ("biWidth", wintypes.LONG),
+                                ("biHeight", wintypes.LONG),
+                                ("biPlanes", wintypes.WORD),
+                                ("biBitCount", wintypes.WORD),
+                                ("biCompression", wintypes.DWORD),
+                                ("biSizeImage", wintypes.DWORD),
+                                ("biXPelsPerMeter", wintypes.LONG),
+                                ("biYPelsPerMeter", wintypes.LONG),
+                                ("biClrUsed", wintypes.DWORD),
+                                ("biClrImportant", wintypes.DWORD),
+                            ]
+                        bih = _BITMAPINFOHEADER(ctypes.sizeof(_BITMAPINFOHEADER), width, -height, 1, 32, 0, 0, 0, 0, 0, 0)
+                        buf = ctypes.create_string_buffer(width * height * 4)
+                        if gdi32.GetDIBits(mem, bmp, 0, height, buf, ctypes.byref(bih), 0):
+                            return Image.frombuffer("RGB", (width, height), buf, "raw", "BGRX", 0, 1).copy()
+                except (OSError, ValueError):
+                    pass
+                finally:
+                    if old and mem:
+                        gdi32.SelectObject(mem, old)
+                    if bmp:
+                        gdi32.DeleteObject(bmp)
+                    if mem:
+                        gdi32.DeleteDC(mem)
+                    user32.ReleaseDC(0, hdc)
+        return ImageGrab.grab(bbox=bbox, all_screens=True).convert("RGB")
 
     def _requires_foreground_capture(self) -> bool:
         # Unreal/DirectX windows can make PrintWindow report success while it
@@ -542,8 +601,7 @@ class ClientWindowController:
             time.sleep(.03 if already_front and _attempt == 0 else .12)
             bbox = self._client_bbox()
             with exclude_rotation_overlay():
-                image = ImageGrab.grab(bbox=bbox, all_screens=True)
-            image = image.convert("RGB")
+                image = self._grab_desktop_rgb(bbox)
             if self._capture_has_content(image) or tolerate_blank:
                 return image, bbox
         raise BlankGameCapture("游戏窗口已置前，但连续获取到空白画面。请确认游戏未最小化后重试。")

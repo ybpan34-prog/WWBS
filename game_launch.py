@@ -203,17 +203,17 @@ def wegame_detail(image, point):
             _,score,_,(u,v) = cv2.minMaxLoc(cv2.matchTemplate(area,target,cv2.TM_CCOEFF_NORMED))
             if score >= .84:
                 return left+u+tw//2, top+v+th//2
+    start = locate('start',(w*2//3,h*3//4,w,h))
+    if start and 0 <= start[0]-x < w and 0 <= start[1] < h:
+        r,g,b = image.convert('RGB').getpixel((start[0]-x,start[1]))
+        if r>220 and g>125 and r-b>75:
+            return '启动游戏', start
     badge = locate('event',(w//10,h//20,w//2,h//2))
     close = locate('close',(w//2,h//20,w-10,h//2))
     if badge or close:
         if badge and close and 0 < badge[1]-close[1] < h*.08:
             return '关闭版本活动', close
         return '等待确认活动弹窗', None
-    start = locate('start',(w*2//3,h*3//4,w,h))
-    if start:
-        r,g,b = image.convert('RGB').getpixel((start[0]-x,start[1]))
-        if r>220 and g>125 and r-b>75:
-            return '启动游戏', start
     return '等待鸣潮详情页', None
 
 

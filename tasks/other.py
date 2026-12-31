@@ -1275,7 +1275,7 @@ class OtherTask:
                 self.controller.press_key("F", 100)
                 interactions += 1
                 self.log(f"    第{cycle_index}轮：已看到领取提示，按 F（用时 {time.monotonic()-started:.1f} 秒）。")
-                state = self._wait_daily_reward_dialog(timeout=2.0)
+                state = self._wait_daily_reward_dialog(timeout=4.5)
                 if self.stop_event.is_set():
                     return False
                 if state == "claim":

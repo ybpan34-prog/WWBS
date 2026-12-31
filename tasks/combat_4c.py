@@ -174,7 +174,7 @@ class Combat4CTask:
                     idle_worker.pause()
 
             monitor = BattleMonitor(inspect, initial, self.stop_event, on_result=pause_when_bar_disappears)
-            monitor.auto_interval = 0.18
+            monitor.auto_interval = 0.30
             while time.monotonic() < deadline:
                 if self.stop_event.is_set():
                     return
@@ -928,8 +928,13 @@ class Combat4CTask:
         with attack_lock:
             pass
         try:
-            if self.stop_event.is_set():
+            if self.stop_event.is_set() or self._rotation_battle_finished:
                 return
+            pre_delay = float(getattr(self, "ULTIMATE_PRE_CAST_DELAY", 0.0) or 0.0)
+            if pre_delay > 0:
+                self._sleep_interruptible(pre_delay)
+                if self.stop_event.is_set() or self._rotation_battle_finished:
+                    return
             self._combat_animation_until = time.monotonic()+5.
             self.controller.press_binding(ultimate_key, 120)
             self._sleep_interruptible(settle_delay)

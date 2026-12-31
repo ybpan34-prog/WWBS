@@ -193,7 +193,23 @@ class Combat4CTests(unittest.TestCase):
         runner._cast_timed_ultimate("R", enabled, app.threading.Lock())
 
         controller.press_binding.assert_called_once_with("R", 120)
+        self.assertEqual(
+            runner._sleep_interruptible.call_args_list,
+            [unittest.mock.call(runner.ULTIMATE_PRE_CAST_DELAY), unittest.mock.call(0.8)],
+        )
         self.assertTrue(enabled.is_set())
+
+    def test_timed_ultimate_stops_during_pre_cast_delay(self):
+        controller = Mock()
+        runner = app.TaskRunner(controller, lambda _message: None, dry_run=False)
+        runner._sleep_interruptible = Mock(side_effect=lambda _s: runner.stop_event.set())
+        enabled = app.threading.Event()
+        enabled.set()
+
+        runner._cast_timed_ultimate("R", enabled, app.threading.Lock())
+
+        controller.press_binding.assert_not_called()
+        self.assertFalse(enabled.is_set())
 
     def test_4c_battle_casts_ultimate_on_timer_without_indicator(self):
         from combat_rotation import new_module

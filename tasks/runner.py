@@ -39,6 +39,7 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
     ULTIMATE_RING_MIN_SATURATION = 0.27
     ULTIMATE_RING_MIN_COLOR_COVERAGE = 0.30
     ULTIMATE_RING_MIN_BRIGHTNESS = 0.58
+    ULTIMATE_PRE_CAST_DELAY = 0.18
     HEAL_ROTATION_INTERVAL = 9.0
     HEAL_SWITCH_SETTLE_DELAY = 2.0
     HEAL_ATTACK_CLICK_INTERVAL = 0.150
@@ -53,8 +54,9 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
     DAILY_BATTLE_END_CHECK_INTERVAL = 1.0
     DAILY_TASK_MISSING_CONFIRMATIONS = 3
     DAILY_TASK_MISSING_CONFIRMATION_INTERVAL = 0.75
-    ABSORB_PROMPT_TEMPLATES = ("absorb_prompt_dark.png", "absorb_prompt.png")
+    ABSORB_PROMPT_TEMPLATES = ("absorb_prompt_v4.png", "absorb_prompt_dark.png", "absorb_prompt.png")
     ABSORB_TEXT_CROPS = {
+        "absorb_prompt_v4.png": (127, 13, 183, 48),
         "absorb_prompt_dark.png": (130, 19, 198, 69),
         "absorb_prompt.png": (122, 10, 193, 59),
     }
@@ -81,6 +83,7 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
         weekly_test_mode: bool = False,
         rotation_feedback=None,
         skip_4c_absorb: bool = False,
+        absorb_4c_every: int = 1,
         auto_4c_revive: bool = False,
     ):
         self.controller = controller
@@ -97,6 +100,7 @@ class TaskRunner(Combat4CTask, DreamlandTask, OtherTask):
         self.daily_heal_enabled = bool(daily_heal_enabled)
         self.boss_challenge = boss_challenge
         self.skip_4c_absorb = skip_4c_absorb
+        self.absorb_4c_every = max(1, int(absorb_4c_every or 1))
         self.auto_4c_revive = auto_4c_revive
         self.notice = notice or (lambda _message: None)
         self.warning = warning or (lambda _message: None)
