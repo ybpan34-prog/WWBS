@@ -90,9 +90,31 @@ class ReleaseUiTests(unittest.TestCase):
         self.root.update()
         rows = {int(child.grid_info()['row']) for child in row.winfo_children()}
         self.assertGreater(len(rows), 1)
-        scrollbar.event_generate('<Button-1>', x=3, y=160)
+        scrollbar.event_generate('<Button-1>', x=6, y=160)
         self.assertEqual(move.call_args.args[0], 'moveto')
         self.assertGreater(move.call_args.args[1], 0)
+
+    def test_scrollbar_expands_on_hover_and_contracts_on_leave(self):
+        import time
+        scrollbar = ThinScrollbar(self.root, colors=app.COLORS, command=Mock())
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        scrollbar.set(0, .3)
+        self.root.update()
+        rest_width = scrollbar._thumb_width
+        self.assertAlmostEqual(rest_width, ThinScrollbar.REST_WIDTH)
+        scrollbar._on_enter()
+        deadline = time.monotonic() + 0.35
+        while time.monotonic() < deadline and scrollbar._anim_after is not None:
+            self.root.update()
+            time.sleep(0.01)
+        self.assertGreater(scrollbar._thumb_width, rest_width)
+        self.assertAlmostEqual(scrollbar._thumb_width, ThinScrollbar.HOVER_WIDTH, delta=0.1)
+        scrollbar._on_leave()
+        deadline = time.monotonic() + 0.40
+        while time.monotonic() < deadline and scrollbar._anim_after is not None:
+            self.root.update()
+            time.sleep(0.01)
+        self.assertAlmostEqual(scrollbar._thumb_width, ThinScrollbar.REST_WIDTH, delta=0.1)
 
 
 if __name__ == '__main__':

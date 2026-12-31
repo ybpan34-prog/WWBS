@@ -260,7 +260,7 @@ class BetaUiTests(unittest.TestCase):
                 settings_texts = texts_under(instance.settings_tab)
                 self.assertIsInstance(instance.start_left_canvas, tk.Canvas)
                 self.assertIn("实时截图", start_texts)
-                self.assertEqual(instance.start_left_scrollbar.winfo_reqwidth(), 7)
+                self.assertEqual(instance.start_left_scrollbar.winfo_reqwidth(), 12)
                 with patch.object(instance.start_left_canvas, "yview_scroll") as scroll:
                     self.assertEqual(instance._scroll_start_left(Mock(delta=-120)), "break")
                     scroll.assert_called_once_with(3, "units")

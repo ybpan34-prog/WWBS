@@ -3,6 +3,7 @@ import tkinter as tk
 import ctypes
 from ctypes import wintypes
 import re
+import time
 import weakref
 from tkinter import font as tkfont
 from functools import lru_cache
@@ -392,17 +393,46 @@ class RoundedButton(tk.Canvas):
             return self.command()
 
 
+def _blend_hex(first, second, ratio):
+    if not (first.startswith('#') and second.startswith('#') and len(first) == 7 and len(second) == 7):
+        return first
+    t = max(0., min(1., ratio))
+    channels = [round(int(first[i:i+2], 16) + (int(second[i:i+2], 16) - int(first[i:i+2], 16)) * t)
+                for i in (1, 3, 5)]
+    return f'#{channels[0]:02x}{channels[1]:02x}{channels[2]:02x}'
+
+
 class ThinScrollbar(tk.Canvas):
-    def __init__(self, parent, *, colors, command=None, orient='vertical'):
-        super().__init__(parent, width=7, bd=0, highlightthickness=0,
+    LANE_WIDTH = 12
+    REST_WIDTH = 5.0
+    HOVER_WIDTH = 9.0
+    ANIM_EXPAND_MS = 140
+    ANIM_COLLAPSE_MS = 180
+
+    def __init__(self, parent, *, colors, command=None, orient='vertical', width=None):
+        lane = self.LANE_WIDTH if width is None else max(int(width), int(self.HOVER_WIDTH)+2)
+        super().__init__(parent, width=lane, bd=0, highlightthickness=0,
                          bg=parent.cget('bg'), cursor='hand2')
         self.colors, self.command, self.range = dict(colors), command, (0., 1.)
         self._keep_canvas_style = True
         self._is_thin_scrollbar = True
+        self._thumb_id = None
+        self._hover = False
+        self._dragging = False
+        self._thumb_width = self.REST_WIDTH
+        self._anim_after = None
+        self._anim_from = self.REST_WIDTH
+        self._anim_to = self.REST_WIDTH
+        self._anim_start = 0.0
+        self._anim_duration = self.ANIM_EXPAND_MS / 1000.0
         self.bind('<Configure>', lambda _: self.draw())
-        self.bind('<Button-1>', self.drag)
+        self.bind('<Enter>', self._on_enter)
+        self.bind('<Leave>', self._on_leave)
+        self.bind('<Button-1>', self._on_press)
         self.bind('<B1-Motion>', self.drag)
+        self.bind('<ButtonRelease-1>', self._on_release)
         self.bind('<MouseWheel>', self.wheel)
+        self.bind('<Destroy>', self._cancel_animation)
 
     def configure(self, cnf=None, **options):
         options = dict(cnf or {}, **options)
@@ -412,6 +442,59 @@ class ThinScrollbar(tk.Canvas):
 
     config = configure
 
+    def _cancel_animation(self, _event=None):
+        if self._anim_after is not None:
+            try:
+                self.after_cancel(self._anim_after)
+            except tk.TclError:
+                pass
+            self._anim_after = None
+
+    def _animate_to(self, target_width, duration_ms):
+        self._cancel_animation()
+        if abs(self._thumb_width - target_width) < 0.05:
+            self._thumb_width = target_width
+            self.draw()
+            return
+        self._anim_from = self._thumb_width
+        self._anim_to = target_width
+        self._anim_start = time.monotonic()
+        self._anim_duration = max(0.016, duration_ms / 1000.0)
+        self._tick_animation()
+
+    def _tick_animation(self):
+        self._anim_after = None
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        progress = min(1.0, (time.monotonic() - self._anim_start) / self._anim_duration)
+        eased = 1.0 - (1.0 - progress) ** 3
+        self._thumb_width = self._anim_from + (self._anim_to - self._anim_from) * eased
+        self.draw()
+        if progress < 1.0:
+            self._anim_after = self.after(16, self._tick_animation)
+
+    def _on_enter(self, _event=None):
+        self._hover = True
+        self._animate_to(self.HOVER_WIDTH, self.ANIM_EXPAND_MS)
+
+    def _on_leave(self, _event=None):
+        self._hover = False
+        if not self._dragging:
+            self._animate_to(self.REST_WIDTH, self.ANIM_COLLAPSE_MS)
+
+    def _on_press(self, event):
+        self._dragging = True
+        self._animate_to(self.HOVER_WIDTH, self.ANIM_EXPAND_MS)
+        self.drag(event)
+
+    def _on_release(self, _event=None):
+        self._dragging = False
+        if not self._hover:
+            self._animate_to(self.REST_WIDTH, self.ANIM_COLLAPSE_MS)
+
     def set(self, first, last):
         self.range = float(first), float(last)
         self.draw()
@@ -419,16 +502,30 @@ class ThinScrollbar(tk.Canvas):
     def draw(self):
         first, last = self.range
         height = self.winfo_height()
-        key = (height, round(first, 4), round(last, 4), self.colors['line_soft'], self.colors['line'])
+        width = max(int(super().cget('width')), self.winfo_width())
+        hover_ratio = (self._thumb_width - self.REST_WIDTH) / max(0.01, self.HOVER_WIDTH - self.REST_WIDTH)
+        fill = _blend_hex(self.colors['line'], self.colors.get('muted', self.colors['line']), hover_ratio * 0.28)
+        key = (height, width, round(first, 4), round(last, 4), round(self._thumb_width, 2), fill)
         if getattr(self, '_last_draw_key', None) == key:
             return
         self._last_draw_key = key
-        self.delete('all')
         if height <= 1 or last-first >= .999:
+            if self._thumb_id is not None:
+                self.itemconfigure(self._thumb_id, state='hidden')
             return
-        self.create_line(3, 2, 3, height-2, fill=self.colors['line_soft'], width=2)
-        self.create_line(3, max(2, first*height), 3, min(height-2, max(first*height+24, last*height)),
-                         fill=self.colors['line'], width=5, capstyle='round')
+        cx = width / 2.0
+        pad = max(3.0, self._thumb_width / 2.0 + 1.0)
+        y0 = max(pad, first * height)
+        y1 = min(height - pad, max(y0 + 24.0, last * height))
+        if y1 < y0:
+            y0 = y1 = height / 2.0
+        if self._thumb_id is None:
+            self._thumb_id = self.create_line(
+                cx, y0, cx, y1, fill=fill, width=self._thumb_width, capstyle='round'
+            )
+        else:
+            self.coords(self._thumb_id, cx, y0, cx, y1)
+            self.itemconfigure(self._thumb_id, fill=fill, width=self._thumb_width, state='normal')
 
     def drag(self, event):
         first, last = self.range

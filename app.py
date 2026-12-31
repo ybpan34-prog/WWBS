@@ -2394,43 +2394,8 @@ class App:
     def _create_scrollable_tab(self, parent: Frame, *, padding: int = 20,
                                modern: bool = True, stretch: bool = False) -> tuple[Frame, Canvas]:
         canvas = Canvas(parent, highlightthickness=0, bg=COLORS["panel"])
-        if modern:
-            scrollbar = Canvas(parent, width=7, highlightthickness=0, bd=0,
-                               bg=COLORS["panel"], cursor="hand2")
-            scrollbar._keep_canvas_style = True
-            canvas._scroll_range = (0.0, 1.0)
-
-            def draw_scrollbar(_event=None) -> None:
-                scrollbar.delete("all")
-                first, last = canvas._scroll_range
-                height = scrollbar.winfo_height()
-                if height <= 1 or last - first >= 0.999:
-                    return
-                scrollbar.create_line(3, 0, 3, height, fill=COLORS["line_soft"], width=2)
-                top = max(2, int(first * height))
-                bottom = min(height - 2, max(top + 24, int(last * height)))
-                scrollbar.create_line(3, top, 3, bottom, fill=COLORS["line"], width=5, capstyle="round")
-
-            def update_scrollbar(first, last) -> None:
-                canvas._scroll_range = (float(first), float(last))
-                draw_scrollbar()
-
-            def drag_scrollbar(event) -> None:
-                first, last = canvas._scroll_range
-                visible = min(1.0, last - first)
-                height = max(1, scrollbar.winfo_height())
-                thumb = max(24, int(visible * height))
-                travel = max(1, height - thumb)
-                top = max(0, min(travel, event.y - thumb // 2))
-                canvas.yview_moveto(top / travel * (1.0 - visible))
-
-            scrollbar.bind("<Configure>", draw_scrollbar)
-            scrollbar.bind("<Button-1>", drag_scrollbar)
-            scrollbar.bind("<B1-Motion>", drag_scrollbar)
-            canvas.configure(yscrollcommand=update_scrollbar)
-        else:
-            scrollbar = self._thin_scrollbar(parent, orient="vertical", command=canvas.yview)
-            canvas.configure(yscrollcommand=scrollbar.set)
+        scrollbar = self._thin_scrollbar(parent, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
         canvas._scrollbar = scrollbar
         content = Frame(canvas, padx=padding, pady=18 if padding else 0, bg=COLORS["panel"])
         content_window = canvas.create_window((0, 0), window=content, anchor="nw")
@@ -2478,31 +2443,20 @@ class App:
 
     def _update_start_scrollbar(self, first: str, last: str) -> None:
         self._start_scroll_range = (float(first), float(last))
-        self._draw_start_scrollbar()
+        self.start_left_scrollbar.set(first, last)
 
     def _draw_start_scrollbar(self) -> None:
         bar = self.start_left_scrollbar
-        bar.delete("all")
-        height = bar.winfo_height()
-        width = bar.winfo_width()
-        first, last = self._start_scroll_range
-        if height <= 1 or last - first >= 0.999:
-            return
-        bar.create_line(width // 2, 0, width // 2, height,
-                        fill=COLORS["line_soft"], width=2)
-        top = max(2, int(first * height))
-        bottom = min(height - 2, max(top + 24, int(last * height)))
-        bar.create_line(width // 2, top, width // 2, bottom,
-                        fill=COLORS["line"], width=5, capstyle="round")
+        bar.range = self._start_scroll_range
+        bar.draw()
 
     def _drag_start_scrollbar(self, event) -> None:
         first, last = self._start_scroll_range
         visible = min(1.0, last - first)
         height = max(1, self.start_left_scrollbar.winfo_height())
-        thumb = max(24, int(visible * height))
+        thumb = max(24, visible * height)
         travel = max(1, height - thumb)
-        top = max(0, min(travel, event.y - thumb // 2))
-        self.start_left_canvas.yview_moveto((top / travel) * (1.0 - visible))
+        self.start_left_canvas.yview_moveto(max(0.0, min(travel, event.y - thumb / 2)) / travel * (1.0 - visible))
 
     @staticmethod
     def _paint_rounded_card(canvas: Canvas, x0: int, y0: int, x1: int, y1: int,
@@ -3625,15 +3579,18 @@ class App:
         left_shell.columnconfigure(0, weight=1)
         left_shell.rowconfigure(0, weight=1)
         self.start_left_canvas = Canvas(left_shell, highlightthickness=0, bg=COLORS["panel"])
-        self.start_left_scrollbar = Canvas(left_shell, width=7, bg=COLORS["panel"],
-                                           highlightthickness=0, cursor="sb_v_double_arrow")
+        self.start_left_scrollbar = self._thin_scrollbar(
+            left_shell, orient="vertical",
+            command=lambda action, *args: (
+                self.start_left_canvas.yview_moveto(args[0])
+                if action == "moveto"
+                else self.start_left_canvas.yview(action, *args)
+            ),
+        )
         self.start_left_canvas.configure(yscrollcommand=self._update_start_scrollbar)
         self.start_left_canvas.grid(row=0, column=0, sticky="nsew")
-        self.start_left_scrollbar.grid(row=0, column=1, sticky="ns", padx=(5, 0))
+        self.start_left_scrollbar.grid(row=0, column=1, sticky="ns", padx=(4, 0))
         self._start_scroll_range = (0.0, 1.0)
-        self.start_left_scrollbar.bind("<Configure>", lambda _event: self._draw_start_scrollbar())
-        self.start_left_scrollbar.bind("<Button-1>", self._drag_start_scrollbar)
-        self.start_left_scrollbar.bind("<B1-Motion>", self._drag_start_scrollbar)
         content = Frame(self.start_left_canvas, bg=COLORS["panel"], padx=4, pady=4)
         left_window = self.start_left_canvas.create_window((0, 0), window=content, anchor="nw")
         content.bind("<Configure>", lambda _event: self.start_left_canvas.configure(scrollregion=self.start_left_canvas.bbox("all")))
