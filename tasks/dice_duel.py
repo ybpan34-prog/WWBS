@@ -7,18 +7,31 @@ import re
 from tempfile import TemporaryDirectory
 import time
 
-from PIL import Image
+from PIL import Image, ImageOps
+import cv2
 import numpy as np
 
 from tasks.combat_4c_entrance import EntranceFrame
 from tasks.daily_154 import Daily154Navigation
 from tasks.dice_duel_solver import choose_move
+from tasks.dice_duel_strategy import (
+    MatchStrategy,
+    WeatherModifiers,
+    detect_core_archetype,
+    detect_match_mode,
+    lookup_match_strategy,
+    match_opponent_name,
+    weather_modifiers_for,
+)
 from tasks.dice_duel_vision import (
     BANK_BTN,
     CONFIRM_BTN,
     NEXT_BTN,
     REROLL_BTN,
     ROLL_BTN,
+    MarkerDetection,
+    choose_best_preset_card,
+    exosuit_hud_mode,
     find_dice_waypoint,
     find_first_unbeaten_opponent,
     find_minimap_dice,
@@ -26,8 +39,14 @@ from tasks.dice_duel_vision import (
     find_unbeaten_chapter_boss,
     is_exosuit_active,
     is_waypoint_different_layer,
+    locate_dice_marker,
     observe_board,
+    parse_owned_ratio,
+    parse_world_coords,
     plan_best_dice_swaps,
+    preset_card_badge_box,
+    preset_card_slot_center,
+    preset_modal_has_scrollbar,
     read_hp_ratios,
     scale_point,
     scan_equip_grid,
@@ -101,33 +120,79 @@ def _extract_distance_meters(frame: EntranceFrame, region: tuple[float, float, f
     return None
 
 
+def _find_dialogue_skip_hex(image: Image.Image) -> tuple[int, int] | None:
+    """Detect the top-left white skip hexagon '>>|' in NPC dialogue HUD (works over bright sky).
+
+    Requires BOTH the single top-left skip hex AND the 3 evenly spaced top-right dialogue hexes
+    (plus the dark bottom subtitle gradient) so overworld/menu HUDs never false-trigger.
+    Returns click point in source image pixels, or None.
+    """
+    w, h = image.size
+    if w < 320 or h < 180:
+        return None
+    arr = np.asarray(image.resize((1920, 1080)) if (w, h) != (1920, 1080) else image.convert("RGB"))
+    # Bottom subtitle band uses a dark vignette backdrop (rejects bright menus/overworld).
+    sub_band = arr[840:1010, 320:1600].mean(axis=2)
+    if float(sub_band.mean()) > 105.0:
+        return None
+
+    def _hex_blobs(x1: int, y1: int, x2: int, y2: int, thr: int) -> list[tuple[int, int, int, int, int]]:
+        roi = arr[y1:y2, x1:x2]
+        mask = ((roi[:, :, 0] > thr) & (roi[:, :, 1] > thr) & (roi[:, :, 2] > thr)).astype(np.uint8) * 255
+        # Close thin internal glyph cuts (e.g. '>>|', triangle, eye) into one compact hex component.
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+        closed = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+        num, _, stats, cents = cv2.connectedComponentsWithStats(closed)
+        out = []
+        for i in range(1, num):
+            bx, by, bw, bh, area = stats[i]
+            if 28 <= bw <= 88 and 28 <= bh <= 88 and 0.60 <= bw / max(1, bh) <= 1.45 and area >= 520:
+                out.append((x1 + int(round(cents[i][0])), y1 + int(round(cents[i][1])), int(bw), int(bh), int(area)))
+        return sorted(out, key=lambda b: b[0])
+
+    for thr in (232, 224, 200):
+        left_hexes = _hex_blobs(35, 22, 165, 118, thr)
+        if len(left_hexes) != 1:
+            continue
+        right_hexes = _hex_blobs(1480, 22, 1875, 118, thr)
+        if len(right_hexes) < 3:
+            continue
+        # Verify 3 evenly spaced (~95px) horizontally aligned top-right hexes.
+        for i in range(len(right_hexes) - 2):
+            a, b, c = right_hexes[i], right_hexes[i + 1], right_hexes[i + 2]
+            d1, d2 = b[0] - a[0], c[0] - b[0]
+            if 75 <= d1 <= 125 and 75 <= d2 <= 125 and abs(d1 - d2) <= 16 and max(abs(a[1] - b[1]), abs(b[1] - c[1])) <= 12:
+                lx, ly = left_hexes[0][0], left_hexes[0][1]
+                return scale_point((lx, ly), w, h)
+    return None
+
+
 def _is_npc_dialogue_hud(image: Image.Image) -> bool:
-    """Detect the NPC dialogue HUD (3 top-right hex icons, or bright-sky sunset fallback with top-left skip hex)."""
+    """Detect the NPC dialogue HUD (3 top-right hex icons + top-left skip hex, sky-invariant)."""
+    if _find_dialogue_skip_hex(image) is not None:
+        return True
     w, h = image.size
     if w < 320 or h < 180:
         return False
-    arr = np.asarray(image.resize((1920, 1080)) if (w, h) != (1920, 1080) else image)
-    # In 1920x1080 dialogue screens, the 3 hex icons sit around x=1608, 1704, 1800, y=64
+    arr = np.asarray(image.resize((1920, 1080)) if (w, h) != (1920, 1080) else image.convert("RGB"))
     hits = 0
     bright_hits = 0
     for cx in (1608, 1704, 1800):
         patch = arr[44:86, cx - 22 : cx + 22]
         white_ratio = float(((patch[:, :, 0] > 205) & (patch[:, :, 1] > 205) & (patch[:, :, 2] > 205)).mean())
-        if 0.14 <= white_ratio <= 0.85:
+        if 0.14 <= white_ratio <= 0.96:
             hits += 1
-        # Bright golden/sunset skies lower the B channel while keeping max(R,G,B) very high
         max_v_ratio = float((patch.max(axis=2) > 215).mean())
         if max_v_ratio >= 0.65:
             bright_hits += 1
     if hits == 3:
         return True
     if bright_hits == 3:
-        # Confirm top-left skip hex icon near (104, 64) and bottom-center advance diamond near (960, 960)
         tl = arr[44:86, 82:126]
         tl_white = float(((tl[:, :, 0] > 200) & (tl[:, :, 1] > 200) & (tl[:, :, 2] > 200)).mean())
-        bc = arr[930:995, 935:985]
-        bc_white = float(((bc[:, :, 0] > 210) & (bc[:, :, 1] > 210) & (bc[:, :, 2] > 210)).mean())
-        return tl_white >= 0.08 and bc_white >= 0.015
+        bc = arr[930:1050, 925:995]
+        bc_white = float(((bc[:, :, 0] > 205) & (bc[:, :, 1] > 205) & (bc[:, :, 2] > 205)).mean())
+        return tl_white >= 0.08 and bc_white >= 0.012
     return False
 
 
@@ -170,13 +235,23 @@ def _plan_ocr_action(
         if ok_btn:
             return ("领取获胜/晋级奖励", ok_btn.center)
 
-    # 3.5 Equipment adjustment screens (buttons "编辑" and "完成调整" are tilted, so anchor on horizontal text!)
+    # 3.5 Equipment adjustment screens (preset-first workflow:
+    #     空白方案 -> 新建方案 -> 预设方案 -> max owned (ties: lower, right) -> 应用方案 -> 确定 -> 完成调整 -> 使用方案 -> 右上角退出)
+    if frame.find("未拥有全部装备", "自动使用备选替代", region=(0.18, 0.28, 0.82, 0.68)):
+        ok_btn = frame.find("确定", "确认", region=(0.50, 0.56, 0.82, 0.78))
+        if ok_btn:
+            return ("确认使用备选装备方案", ok_btn.center)
+    if frame.find("请选择预设方案", region=(0.04, 0.08, 0.36, 0.22)):
+        return ("自动选择拥有数最多的预设方案", "pick_best_preset")
+    if frame.find("请选择残象徽记", region=(0.04, 0.08, 0.36, 0.22)):
+        preset_btn = frame.find("预设方案", region=(0.64, 0.80, 0.84, 0.96))
+        return ("点击预设方案", preset_btn.center if preset_btn else scale_point((1407, 958), w, h))
     if frame.find("品质顺序", region=(0.04, 0.84, 0.34, 0.99)) or frame.find("完成调整", region=(0.68, 0.78, 0.96, 0.98)):
         return ("自动装备最高品质方块", "auto_equip_dice")
     if frame.find("装备调整", region=(0.02, 0.02, 0.25, 0.14)):
         if equip_checked:
             return ("退出装备调整返回挑战详情", scale_point((1808, 62), w, h))
-        return ("进入装备编辑", scale_point((1545, 938), w, h))
+        return ("进入预设方案配装", "open_preset_loadout")
 
     # 4. Pre-match preparation screen ("挑战详情" + "开始挑战")
     # Trigger auto-equip when:
@@ -269,9 +344,37 @@ def _plan_ocr_action(
     if not skip_npc_challenge:
         challenge = frame.find("挑战", region=(0.62, 0.46, 0.86, 0.66))
         if challenge:
-            if challenge.center[1] > h * 0.545 and not frame.find("离开", region=(0.62, 0.54, 0.86, 0.72)):
+            # Check if a real white [F] keycap already sits next to this prompt (or no row exists above it).
+            # A downward-pitched camera can place a solo 「再次挑战」 row below y=0.545; scrolling there spins/misses it!
+            px_n = challenge.center[0] / max(1, w)
+            py_n = challenge.center[1] / max(1, h)
+            has_f_key = False
+            arr_rgb = np.asarray(frame.image.convert("RGB"))
+            rx1 = max(0, int(challenge.center[0] - w * 0.12))
+            rx2 = max(rx1 + 1, int(challenge.center[0] - w * 0.02))
+            ry1 = max(0, int(challenge.center[1] - h * 0.025))
+            ry2 = min(h, int(challenge.center[1] + h * 0.025))
+            strip = arr_rgb[ry1:ry2, rx1:rx2]
+            if strip.size > 0:
+                white_px = ((strip[:, :, 0] > 215) & (strip[:, :, 1] > 215) & (strip[:, :, 2] > 215)).mean()
+                has_f_key = float(white_px) >= 0.05
+            has_upper_row = any(
+                (w * 0.60 <= float(wd.get("x", 0)) <= w * 0.86)
+                and (max(0.0, py_n - 0.105) * h <= float(wd.get("y", 0)) <= max(0.0, py_n - 0.032) * h)
+                and str(wd.get("text", "")).strip()
+                for line in frame.lines
+                for wd in (line.get("words") or [])
+            )
+            if (
+                challenge.center[1] > h * 0.545
+                and not has_f_key
+                and has_upper_row
+                and not frame.find("离开", region=(0.62, 0.54, 0.86, 0.72))
+            ):
                 return ("滚轮切至「挑战」并交互", "wheel_f")
-            return ("选择「挑战」(F)", "key:f")
+            is_rematch = frame.find("再次挑战", region=(0.62, 0.46, 0.86, 0.66)) is not None
+            label = "选择「再次挑战」(F)" if is_rematch else "选择「挑战」(F)"
+            return (label, "key:f")
 
         # 10. Overworld tutorial/activity NPC interaction prompt
         if frame.find(
@@ -286,12 +389,15 @@ def _plan_ocr_action(
         ):
             return ("与活动NPC交互(F)", "key:f")
 
-    # 11. Automatic NPC dialogue skip (reuse WWBS's battle-tested story_skip detector + dialogue HUD fallback)
+    # 11. Automatic NPC dialogue skip (reuse WWBS's battle-tested story_skip detector + bright-sky 1+3 hex fallback)
     skip_kind, skip_pt = _skip_target(frame, pending=True, visual=True)
     if skip_pt is not None:
         if skip_kind == "confirm":
             return ("确认跳过NPC对话", skip_pt)
         return ("跳过NPC对话", skip_pt)
+    skip_hex = _find_dialogue_skip_hex(frame.image)
+    if skip_hex is not None:
+        return ("点击跳过NPC对话", skip_hex)
 
     # 12. Dialogue choice or subtitle advance when in NPC dialogue HUD (no skip icon or waiting for [F] choice)
     if skip_npc_challenge:
@@ -419,6 +525,66 @@ class DiceDuelSession:
             ctrl.move_mouse_relative(sx, sy)
 
     @staticmethod
+    def _detect_marker(screenshot: Path) -> MarkerDetection | None:
+        """Prefer edge-aware `locate_dice_marker`, with fallback to plain template match."""
+        det = locate_dice_marker(screenshot)
+        if det is not None:
+            return det
+        wp = find_dice_waypoint(screenshot)
+        if wp is None:
+            return None
+        (wx, wy), sc = wp
+        return MarkerDetection(
+            x=wx,
+            y=wy,
+            score=sc,
+            edge=False,
+            diff_layer=is_waypoint_different_layer(screenshot, (wx, wy)),
+        )
+
+    @staticmethod
+    def _extract_world_coords(ef: EntranceFrame) -> tuple[int, int, int] | None:
+        w, h = ef.image.size
+        chunks: list[str] = []
+        for line in ef.lines:
+            words = line.get("words") or []
+            if not words:
+                continue
+            x0 = min(float(wd.get("x", 0)) for wd in words)
+            y0 = min(float(wd.get("y", 0)) for wd in words)
+            if x0 <= w * 0.28 and y0 >= h * 0.88:
+                chunks.append("".join(str(wd.get("text", "")) for wd in words))
+        return parse_world_coords(" ".join(chunks))
+
+    @staticmethod
+    def _extract_match_context(ef: EntranceFrame) -> tuple[MatchStrategy | None, str]:
+        """Extract matched rival strategy and equipped core archetype from OCR frame."""
+        w, h = ef.image.size
+        full_lines: list[str] = []
+        rival_name = ""
+        for line in ef.lines:
+            words = line.get("words") or []
+            if not words:
+                continue
+            text = "".join(str(wd.get("text", "")) for wd in words).strip()
+            if not text:
+                continue
+            full_lines.append(text)
+            if not rival_name:
+                x0 = min(float(wd.get("x", 0)) for wd in words)
+                y0 = min(float(wd.get("y", 0)) for wd in words)
+                if x0 <= w * 0.85 and y0 <= h * 0.72:
+                    matched = match_opponent_name(text)
+                    if matched:
+                        rival_name = matched
+        joined = " ".join(full_lines)
+        core_arch = detect_core_archetype(joined)
+        if not rival_name:
+            return None, core_arch
+        mode = detect_match_mode(joined, rival_name)
+        return lookup_match_strategy(rival_name, mode), core_arch
+
+    @staticmethod
     def _find_nearby_npc_overhead(ef: EntranceFrame) -> tuple[tuple[int, int], str] | None:
         """Locate an overhead Dice-Duel NPC name/title (e.g. “绝境反击”布里吉特) when close-range waypoint hides."""
         w, h = ef.image.size
@@ -428,7 +594,7 @@ class DiceDuelSession:
             "淘金客", "雷迪欧", "机械师", "弗朗索瓦", "荒野行者", "安布罗司",
             "德雷斯", "文崔斯", "艾莉盖特", "布里吉特", "迪伦", "杰西卡",
             "文森特", "格里宾", "梅尔", "华宴侍者", "曼弗雷德", "米米",
-            "威吉", "马仪", "布朗特", "乌鸦", "逆刃", "布兰登", "乔伊斯",
+            "威吉", "马仪", "布朗特", "乌鸦", "乌鸫", "逆刃", "布兰登", "乔伊斯",
             "灰脚", "锯齿", "芙蕾雅", "群山", "短刀", "耶格尔", "沉默的男人",
             "精明的女士", "乔瓦娜", "斐萨烈", "贝拉克", "米耶尔", "塔希娅", "威吉老爹", "憨厚的淘金客",
         )
@@ -437,7 +603,7 @@ class DiceDuelSession:
             if not words:
                 continue
             text = "".join(str(wd.get("text", "")) for wd in words).strip()
-            if not text or not any(tok in text for tok in known_tokens):
+            if not text or (not any(tok in text for tok in known_tokens) and not match_opponent_name(text)):
                 continue
             xs = [float(wd.get("x", 0)) for wd in words]
             ys = [float(wd.get("y", 0)) for wd in words]
@@ -456,6 +622,9 @@ class DiceDuelSession:
         """Align and walk a few short steps on foot toward a nearby dice waypoint or overhead NPC title until [F] appears."""
         cancelled = self.runner.stop_event.is_set
         missing_wp = 0
+        last_xy: tuple[int, int] | None = None
+        stuck_xy_streak = 0
+        sidestep_count = 0
         for _ in range(max_steps):
             if cancelled():
                 return False
@@ -463,6 +632,7 @@ class DiceDuelSession:
                 self.runner.stop_event.wait(0.15)
                 continue
             ef = self._ocr_frame(screenshot)
+            cur_coords = self._extract_world_coords(ef) if ef is not None else None
             if ef is not None:
                 # Any dice-duel interaction prompt on the right side
                 if ef.find("挑战", "学习基础规则", "学习进阶规则", "学习全部规则", region=(0.60, 0.44, 0.88, 0.68)):
@@ -472,7 +642,7 @@ class DiceDuelSession:
                     "对话", "交谈", "对决", "命运博弈",
                     "迪伦", "马仪", "威吉", "布里吉特", "艾莉盖特", "米米",
                     "德雷斯", "文崔斯", "安布罗司",
-                    "布朗特", "荒野行者", "弗朗索瓦", "乌鸦", "机械师", "逆刃", "布兰登",
+                    "布朗特", "荒野行者", "弗朗索瓦", "乌鸦", "乌鸫", "机械师", "逆刃", "布兰登",
                     "乔伊斯", "雷迪欧", "淘金客", "灰脚", "锯齿", "芙蕾雅",
                     "群山", "短刀", "耶格尔", "格里宾", "梅尔", "侍者", "曼弗雷德",
                     "精明的女士", "乔瓦娜", "斐萨烈", "贝拉克", "米耶尔", "塔希娅", "威吉老爹", "憨厚的淘金客",
@@ -502,8 +672,8 @@ class DiceDuelSession:
                         self.runner.log(f"    地面走近：检测到交互提示「{npc_prompt.text}」，按 F 交互。")
                         self._press("f", wait=0.9)
                         return True
-            wp = find_dice_waypoint(screenshot)
-            if wp is None:
+            det = self._detect_marker(screenshot)
+            if det is None:
                 # Waypoint hides at very close range -> track NPC's overhead hex level badge (immune to white sky) or title!
                 badge = find_overhead_level_badge(screenshot)
                 if badge is not None:
@@ -517,7 +687,7 @@ class DiceDuelSession:
                     self.runner.log(f"    近距离锁定头顶等级徽章 ({nx},{ny})，步行走近触发交互。")
                     self._hold("w", 380, wait=0.22)
                     continue
-            if wp is None and ef is not None:
+            if det is None and ef is not None:
                 overhead = self._find_nearby_npc_overhead(ef)
                 if overhead is not None:
                     (nx, ny), npc_txt = overhead
@@ -530,7 +700,7 @@ class DiceDuelSession:
                     self.runner.log(f"    近距离锁定头顶目标「{npc_txt}」，步行走近触发交互。")
                     self._hold("w", 360, wait=0.22)
                     continue
-            if wp is None:
+            if det is None:
                 missing_wp += 1
                 if missing_wp == 1:
                     # Reset camera pitch to horizontal level with middle-click so we never stare at the floor!
@@ -549,10 +719,17 @@ class DiceDuelSession:
                     continue
                 return False
             missing_wp = 0
-            (wx, wy), _ = wp
+            wx, wy = det.x, det.y
             ex = wx - 960
+            # Clamped HUD-edge arrow: rotate proportionally without walking blind into obstacles.
+            if det.edge:
+                yaw = (1 if ex >= 0 else -1) * (500 if abs(ex) > 360 else 235)
+                pitch = 160 if wy > 680 else (-160 if wy < 320 else 0)
+                self._turn_camera(yaw, pitch)
+                self.runner.stop_event.wait(0.14)
+                continue
             if wy >= 820:
-                # Could be camera pitched up at the sky OR target behind us: pitch down first, then 180° turn
+                # Could be camera pitched up at the sky OR target behind us: pitch down first, then turn
                 self._turn_camera(0, 180)
                 self.runner.stop_event.wait(0.15)
                 continue
@@ -560,6 +737,22 @@ class DiceDuelSession:
                 self._turn_camera(max(-260, min(260, int(ex * 0.28))), 0)
                 self.runner.stop_event.wait(0.10)
                 continue
+            # World-coordinate progress check to detect stalled walking into chairs/walls/railings.
+            if cur_coords is not None:
+                cur_xy = (cur_coords[0], cur_coords[1])
+                if last_xy is not None and abs(cur_xy[0] - last_xy[0]) <= 1 and abs(cur_xy[1] - last_xy[1]) <= 1:
+                    stuck_xy_streak += 1
+                else:
+                    stuck_xy_streak = 0
+                last_xy = cur_xy
+                if stuck_xy_streak >= 2 and sidestep_count < 2:
+                    side_key = "d" if sidestep_count % 2 == 0 else "a"
+                    sidestep_count += 1
+                    stuck_xy_streak = 0
+                    self.runner.log(f"    地面坐标未推进，短退后向「{side_key.upper()}」侧移绕障。")
+                    self._hold("s", 320, wait=0.10)
+                    self._hold(side_key, 560, wait=0.16)
+                    continue
             self._hold("w", 280, wait=0.22)
         return False
 
@@ -571,11 +764,11 @@ class DiceDuelSession:
         key = self.gadget_key.lower()
 
         # If we are already on foot and within ~15m (or minimap <=18px) of the NPC, walk in directly instead of taking off
-        if not is_exosuit_active(screenshot):
-            init_wp = find_dice_waypoint(screenshot)
+        if exosuit_hud_mode(screenshot) != "pilot":
+            init_det = self._detect_marker(screenshot)
             init_mm = find_minimap_dice(screenshot)
-            if init_wp is not None:
-                (iwx, iwy), _ = init_wp
+            if init_det is not None and not init_det.edge:
+                iwx, iwy = init_det.x, init_det.y
                 ef0 = self._ocr_frame(screenshot)
                 init_dist = None
                 if ef0 is not None:
@@ -594,8 +787,19 @@ class DiceDuelSession:
 
         self.runner.log(f"    检测到对手标志，使用「隧铠」（键位 {self.gadget_key.upper()}）自动飞往目标。")
 
-        if not is_exosuit_active(screenshot):
-            self._press(key, wait=0.65)
+        if exosuit_hud_mode(screenshot) != "pilot":
+            mounted = False
+            for mount_try in range(2):
+                self._press(key, wait=0.72)
+                if self.runner._capture_for_matching(screenshot, loading=True) is not False:
+                    if exosuit_hud_mode(screenshot) == "pilot":
+                        mounted = True
+                        break
+                if mount_try == 0:
+                    self.runner.log("    未确认进入隧铠状态，重试触发起飞。")
+            if not mounted:
+                self.runner.log("    隧铠未能确认起飞，改为尝试地面接近。")
+                return self._walk_to_nearby_waypoint(screenshot, max_steps=14)
             # Climb generously (~2.8s) on takeoff to clear slopes, roofs, and rock ledges
             self._hold("space", 950, wait=0.0)
             self._hold("space", 950, wait=0.0)
@@ -617,18 +821,21 @@ class DiceDuelSession:
         last_mm_at = 0.0
         last_progress_at = time.monotonic()
         stale_dist_reads = 0
+        last_z: int | None = None
+        blocked_drop = 0
         climb_until = 0.0
         close_streak = 0
         overhead_streak = 0
         rear_turn_streak = 0
+        edge_streak = 0
         arrived = False
         while not cancelled() and time.monotonic() < deadline:
             if self.runner._capture_for_matching(screenshot, loading=True) is False:
                 self.runner.stop_event.wait(0.15)
                 continue
 
-            wp = find_dice_waypoint(screenshot)
-            if wp is None:
+            det = self._detect_marker(screenshot)
+            if det is None:
                 missing_streak += 1
                 prev_ex = None
                 if missing_streak >= 16:
@@ -643,9 +850,9 @@ class DiceDuelSession:
                 continue
 
             missing_streak = 0
-            (wx, wy), _ = wp
+            wx, wy = det.x, det.y
             # If the waypoint carries the stacked-layer badge, NPC is on a different floor -> abort flight & switch NPC
-            if is_waypoint_different_layer(screenshot, (wx, wy)):
+            if det.diff_layer:
                 self.runner.log("    检测到目标标志带有分层图标（与当前不在同一层），取消飞行并切换其他对手。")
                 self._different_layer_detected = True
                 arrived = False
@@ -655,6 +862,28 @@ class DiceDuelSession:
                 last_turn_sign = -1 if ex < 0 else 1
             # Keep waypoint near y=340 (above exosuit head) so the character body never occludes it
             ey = wy - 340
+
+            # Clamped HUD-edge arrow: use ellipse-guided proportional turn (avoid blind lunges or false overhead drop).
+            if det.edge:
+                edge_streak += 1
+                if abs(ex) > 165:
+                    yaw = (1 if ex > 0 else -1) * (540 if abs(ex) > 410 else 245)
+                    self._turn_camera(yaw, 0)
+                elif wy < 420:
+                    if edge_streak % 3 == 1:
+                        self._turn_camera(0, -180)
+                    else:
+                        self._hold("space", 900, wait=0.06)
+                        if edge_streak >= 4:
+                            self._hold("d" if edge_streak % 2 == 0 else "a", 500, wait=0.06)
+                else:
+                    if edge_streak % 3 == 0:
+                        self._turn_camera(0, 170)
+                    else:
+                        self._hold("ctrl", 750, wait=0.06)
+                self.runner.stop_event.wait(0.14)
+                continue
+            edge_streak = 0
 
             # If waypoint is pinned at bottom edge (wy>=820) with no close distance:
             # First pitch camera DOWN (in case camera was tilted up at the sky); if still pinned, target is behind us -> ~180° turn.
@@ -720,6 +949,18 @@ class DiceDuelSession:
                     if ef.find("挑战", "学习基础规则", "学习进阶规则", "学习全部规则", region=(0.60, 0.44, 0.88, 0.68)):
                         arrived = True
                         break
+                    coords = self._extract_world_coords(ef)
+                    if coords is not None:
+                        if wy > 550 and last_z is not None and abs(coords[2] - last_z) < 2:
+                            blocked_drop += 1
+                            if blocked_drop >= 2:
+                                side_k = "s" if blocked_drop == 2 else "a"
+                                self.runner.log(f"    下降时高度未变化（疑似悬崖/树冠遮挡），向「{side_k.upper()}」侧移后下降。")
+                                self._hold(side_k, 520, wait=0.04)
+                                self._hold("ctrl", 680, wait=0.06)
+                        else:
+                            blocked_drop = 0
+                        last_z = coords[2]
                     region = (
                         max(0.0, (wx - 85) / 1920.0),
                         max(0.0, (wy + 12) / 1080.0),
@@ -929,6 +1170,17 @@ class DiceDuelSession:
         last_pool_vals: list[int] | None = None
         bust_wait_streak = 0
         pair_mode = False
+        active_strategy: MatchStrategy | None = None
+        active_weather = WeatherModifiers()
+        core_archetype = ""
+        turn_number = 0
+        hot_dice_triggered = False
+        using_retry_policy = False
+        last_strategy_log_key = ""
+        opponent_losses: dict[str, int] = {}
+        preset_applied = False
+        preset_pending_use = False
+        suppress_camera_scan_until = 0.0
 
         self.runner.log(f"    启动「{NAME}」自适应流程：自动识别当前进度并推进对局。")
         try:
@@ -965,6 +1217,11 @@ class DiceDuelSession:
                     if obs.state == "victory_next":
                         matches_won += 1
                         turn_score = 0
+                        turn_number = 0
+                        hot_dice_triggered = False
+                        using_retry_policy = False
+                        if active_strategy is not None:
+                            opponent_losses.pop(f"{active_strategy.name}:{active_strategy.mode}", None)
                         # After winning, switch to the next opponent once post-match rewards/dialogue finish.
                         need_next_opponent = True
                         skip_opponent_index = 0
@@ -985,9 +1242,11 @@ class DiceDuelSession:
                         last_pool_vals = None
                         bust_wait_streak = 0
                         turn_score = 0
+                        hot_dice_triggered = False
                         if time.monotonic() - last_roll_at >= 1.5:
+                            turn_number += 1
                             x, y = scale_point(ROLL_BTN, obs.width, obs.height)
-                            self.runner.log("    轮到我方回合，点击投掷。")
+                            self.runner.log(f"    轮到我方回合（第 {turn_number} 轮），点击投掷。")
                             self._tap(x, y, wait=1.6)
                             last_roll_at = time.monotonic()
                             last_action_at = time.monotonic()
@@ -1049,6 +1308,12 @@ class DiceDuelSession:
                         if ef is not None and ef.find("-30", "-50", "-20", "-40", region=(0.76, 0.74, 0.88, 0.84)):
                             dmg_mult = 0.65
 
+                        active_policy = (
+                            (active_strategy.retry_policy if using_retry_policy else active_strategy.policy)
+                            if active_strategy is not None
+                            else "combo_hold"
+                        )
+                        phase_cap = active_strategy.phase_hps[0] if active_strategy is not None else None
                         mv = choose_move(
                             vals,
                             turn_score=turn_score,
@@ -1058,6 +1323,12 @@ class DiceDuelSession:
                             damage_mult=dmg_mult,
                             my_hp_ratio=my_hp_ratio,
                             opp_hp_ratio=opp_hp_ratio,
+                            weather=active_weather,
+                            policy=active_policy,
+                            turn_number=max(1, turn_number),
+                            hot_dice_triggered=hot_dice_triggered,
+                            phase_hp_cap=phase_cap,
+                            core_archetype=core_archetype,
                         )
                         if mv is None:
                             # On first empty-move frame with no prior rejections, wait briefly once
@@ -1205,19 +1476,24 @@ class DiceDuelSession:
                         if mv.action == "bank":
                             bx, by = scale_point(BANK_BTN, obs.width, obs.height)
                             total_dmg = turn_score + mv.gain
+                            reason_txt = f"｜{mv.reason}" if mv.reason else ""
                             self.runner.log(
                                 f"    点数 {vals} -> 选取 {list(mv.keep_values)} (+{mv.gain})，"
-                                f"结算造成 {total_dmg} 伤害。"
+                                f"结算造成 {total_dmg} 伤害{reason_txt}。"
                             )
                             self._tap(bx, by, wait=1.6)
                             turn_score = 0
+                            hot_dice_triggered = False
                         else:
                             rx, ry = scale_point(REROLL_BTN, obs.width, obs.height)
                             turn_score += mv.gain
+                            if mv.remaining_dice == 0:
+                                hot_dice_triggered = True
                             hot = "（连击重投6枚！）" if mv.remaining_dice == 0 else f"（重投剩余 {mv.remaining_dice} 枚）"
+                            reason_txt = f"｜{mv.reason}" if mv.reason else ""
                             self.runner.log(
                                 f"    点数 {vals} -> 选取 {list(mv.keep_values)} (+{mv.gain})，"
-                                f"本回合累计 {turn_score}，继续重投{hot}"
+                                f"本回合累计 {turn_score}，继续重投{hot}{reason_txt}"
                             )
                             self._tap(rx, ry, wait=1.6)
                         last_action_at = time.monotonic()
@@ -1229,6 +1505,30 @@ class DiceDuelSession:
                         last_ocr_at = now
                         ef = self._ocr_frame(screenshot)
                         if ef is not None:
+                            matched_strat, seen_core = self._extract_match_context(ef)
+                            if seen_core and seen_core != core_archetype:
+                                core_archetype = seen_core
+                                if core_archetype == "resonance" and not pair_mode:
+                                    pair_mode = True
+                                    self.runner.log("    识别到核心徽记「聚响」，提前启用对子计分策略。")
+                            if matched_strat is not None and ef.find("挑战详情", "开始挑战", "方块对决", "命运博弈", region=(0.02, 0.02, 0.90, 0.99)):
+                                s_key = f"{matched_strat.name}:{matched_strat.mode}"
+                                if active_strategy is None or s_key != f"{active_strategy.name}:{active_strategy.mode}":
+                                    active_strategy = matched_strat
+                                    active_weather = weather_modifiers_for(
+                                        matched_strat.weather_code,
+                                        phase_hp_cap=matched_strat.phase_hps[0],
+                                    )
+                                    using_retry_policy = opponent_losses.get(s_key, 0) > 0
+                                    if matched_strat.core_archetype == "resonance" and not core_archetype:
+                                        pair_mode = True
+                                    if s_key != last_strategy_log_key:
+                                        last_strategy_log_key = s_key
+                                        pol_name = matched_strat.retry_policy if using_retry_policy else matched_strat.policy
+                                        self.runner.log(
+                                            f"    匹配对手策略：{matched_strat.name}（{matched_strat.mode}）"
+                                            f"｜策略={pol_name}｜天气：{active_weather.note}"
+                                        )
                             planned = _plan_ocr_action(
                                 ef,
                                 should_check_equip=recheck_equip_after_loss,
@@ -1239,93 +1539,170 @@ class DiceDuelSession:
                             if planned is not None:
                                 label, target = planned
                                 self.runner.log(f"    自适应推进：{label}")
-                                if label == "再次挑战" and not checked_after_loss:
-                                    # After a loss, re-check equipment once before retrying.
-                                    equip_checked = False
-                                    recheck_equip_after_loss = True
-                                    checked_after_loss = True
-                                if target == "auto_equip_dice":
-                                    w_img, h_img = ef.image.size
-                                    slots = scan_equip_grid(screenshot)
-                                    unequip_pts, equip_pts = plan_best_dice_swaps(slots, target_count=6)
-                                    if unequip_pts or equip_pts:
+                                if label == "再次挑战":
+                                    turn_number = 0
+                                    hot_dice_triggered = False
+                                    using_retry_policy = True
+                                    if active_strategy is not None:
+                                        l_key = f"{active_strategy.name}:{active_strategy.mode}"
+                                        opponent_losses[l_key] = opponent_losses.get(l_key, 0) + 1
                                         self.runner.log(
-                                            f"    检测到更高品质方块：计划替换 {len(unequip_pts)} 枚低阶方块并装备 {len(equip_pts)} 枚高阶方块。"
+                                            f"    切换重战策略：{active_strategy.name} -> {active_strategy.retry_policy}（累计失利 {opponent_losses[l_key]} 次）"
                                         )
-                                        # Closed-loop swap: re-scan after every click so missed clicks during
-                                        # re-sort animation are automatically retried; blacklist any cell that
-                                        # fails to equip (e.g. legendary cap / emblem lock) so we never loop.
-                                        blocked_cells: set[tuple[int, int]] = set()
-                                        for _ in range(16):
+                                    if not checked_after_loss:
+                                        # After a loss, re-check equipment once before retrying.
+                                        equip_checked = False
+                                        recheck_equip_after_loss = True
+                                        checked_after_loss = True
+                                if target == "open_preset_loadout":
+                                    w_img, h_img = ef.image.size
+                                    if preset_pending_use or ef.find("方案保存成功", region=(0.30, 0.14, 0.70, 0.36)):
+                                        self.runner.log("    方案已保存，点击「使用方案」并退出返回挑战详情。")
+                                        self._tap(*scale_point((1512, 924), w_img, h_img), wait=0.9)
+                                        self._tap(*scale_point((1808, 62), w_img, h_img), wait=1.0)
+                                        preset_pending_use = False
+                                        preset_applied = False
+                                        equip_checked = True
+                                        recheck_equip_after_loss = False
+                                        last_action_at = time.monotonic()
+                                        continue
+                                    blank = ef.find("空白方案", region=(0.04, 0.16, 0.45, 0.96))
+                                    if blank is None:
+                                        for _ in range(3):
                                             if cancelled():
                                                 break
+                                            if not self.runner.dry_run and hasattr(self.runner.controller, "scroll"):
+                                                self.runner.controller.scroll(round(w_img * 0.25), round(h_img * 0.55), -5)
+                                                self.runner.stop_event.wait(0.45)
                                             if self.runner._capture_for_matching(screenshot, loading=True) is False:
                                                 break
-                                            cur_slots = [
-                                                s for s in scan_equip_grid(screenshot)
-                                                if s.equipped or (s.row, s.col) not in blocked_cells
-                                            ]
-                                            cur_un, cur_eq = plan_best_dice_swaps(cur_slots, target_count=6)
-                                            if not cur_un and not cur_eq:
-                                                break
-                                            if cur_un:
-                                                self._tap(*scale_point(cur_un[0], w_img, h_img), wait=0.45)
-                                            elif cur_eq:
-                                                eq_before = sum(1 for s in cur_slots if s.equipped)
-                                                pt = cur_eq[0]
-                                                clicked_slot = next((s for s in cur_slots if s.center == pt), None)
-                                                self._tap(*scale_point(pt, w_img, h_img), wait=0.50)
-                                                if self.runner._capture_for_matching(screenshot, loading=True) is not False:
-                                                    eq_after = sum(1 for s in scan_equip_grid(screenshot) if s.equipped)
-                                                    if eq_after <= eq_before and clicked_slot is not None:
-                                                        blocked_cells.add((clicked_slot.row, clicked_slot.col))
+                                            ef_sc = self._ocr_frame(screenshot)
+                                            if ef_sc is not None:
+                                                blank = ef_sc.find("空白方案", region=(0.04, 0.16, 0.45, 0.96))
+                                                if blank is not None:
+                                                    break
+                                    if blank is not None:
+                                        self.runner.log("    点击「空白方案」->「新建方案」。")
+                                        self._tap(blank.center[0], blank.center[1], wait=0.45)
+                                        self._tap(*scale_point((1530, 928), w_img, h_img), wait=0.85)
                                     else:
-                                        self.runner.log("    当前已装备最高品质的 6 枚方块，无需更换。")
-
-                                    # Also switch to Tab 2 (收藏品, native 1920x1080 center (481, 145)) and equip highest-rarity collectibles
-                                    if not cancelled():
-                                        self._tap(*scale_point((481, 145), w_img, h_img), wait=0.65)
-                                        if self.runner._capture_for_matching(screenshot, loading=True) is not False:
-                                            col_slots = scan_equip_grid(screenshot)
-                                            if col_slots:
-                                                eq_cols = [s for s in col_slots if s.equipped]
-                                                target_cols = max(len(eq_cols), 1)
-                                                c_unequip, c_equip = plan_best_dice_swaps(col_slots, target_count=target_cols)
-                                                if c_unequip or c_equip:
-                                                    self.runner.log(
-                                                        f"    检测到更高品质收藏品：计划替换 {len(c_unequip)} 件并装备 {len(c_equip)} 件。"
-                                                    )
-                                                    for _ in range(8):
-                                                        if cancelled():
-                                                            break
-                                                        if self.runner._capture_for_matching(screenshot, loading=True) is False:
-                                                            break
-                                                        cs = scan_equip_grid(screenshot)
-                                                        cu, ce = plan_best_dice_swaps(cs, target_count=target_cols)
-                                                        if not cu and not ce:
-                                                            break
-                                                        if cu:
-                                                            self._tap(*scale_point(cu[0], w_img, h_img), wait=0.45)
-                                                        elif ce:
-                                                            self._tap(*scale_point(ce[0], w_img, h_img), wait=0.45)
-                                                # Try filling any newly unlocked empty collectible slots (up to 3 total)
-                                                if self.runner._capture_for_matching(screenshot, loading=True) is not False:
-                                                    cs = scan_equip_grid(screenshot)
-                                                    remaining_unequipped = sorted(
-                                                        [s for s in cs if not s.equipped],
-                                                        key=lambda s: (s.rarity, -s.row, -s.col),
-                                                        reverse=True,
-                                                    )
-                                                    for extra in remaining_unequipped[: max(0, 3 - target_cols)]:
-                                                        if cancelled():
-                                                            break
-                                                        self._tap(*scale_point(extra.center, w_img, h_img), wait=0.35)
-
-                                    # Click 完成调整 (1545, 938) then close X (1808, 62) back to 挑战详情
-                                    self._tap(*scale_point((1545, 938), w_img, h_img), wait=0.8)
-                                    self._tap(*scale_point((1808, 62), w_img, h_img), wait=1.0)
-                                    equip_checked = True
-                                    recheck_equip_after_loss = False
+                                        # Scheme list already full: enter edit screen to apply a preset instead.
+                                        self.runner.log("    未见空白方案，点击当前方案「编辑」进入预设方案。")
+                                        self._tap(*scale_point((1512, 924), w_img, h_img), wait=0.85)
+                                    preset_applied = False
+                                    last_action_at = time.monotonic()
+                                    continue
+                                elif target == "pick_best_preset":
+                                    w_img, h_img = ef.image.size
+                                    all_cards: list[tuple[int, int, int, int]] = []
+                                    page_sig: np.ndarray | None = None
+                                    max_pages = 2
+                                    scrolled_pages = 0
+                                    for page in range(max_pages):
+                                        if cancelled():
+                                            break
+                                        cur_ef = ef if page == 0 else self._ocr_frame(screenshot)
+                                        if cur_ef is None:
+                                            break
+                                        cur_img = cur_ef.image.convert("RGB")
+                                        norm_arr = np.asarray(
+                                            cur_img.resize((1920, 1080)) if cur_img.size != (1920, 1080) else cur_img
+                                        )
+                                        page_cards: dict[tuple[int, int], int] = {}
+                                        # Pass 1: full-frame OCR 'X/10' badges.
+                                        for line in cur_ef.lines:
+                                            words = line.get("words") or []
+                                            if not words:
+                                                continue
+                                            txt = "".join(str(wd.get("text", "")) for wd in words)
+                                            ratio = parse_owned_ratio(txt)
+                                            if ratio is None:
+                                                continue
+                                            cx = (min(wd["x"] for wd in words) + max(wd["x"] + wd["width"] for wd in words)) * 960.0 / max(1, cur_img.width)
+                                            cy = (min(wd["y"] for wd in words) + max(wd["y"] + wd["height"] for wd in words)) * 540.0 / max(1, cur_img.height)
+                                            col = 0 if cx < 1050 else 1
+                                            row = min(2, max(0, int((cy - 180) // 218)))
+                                            page_cards[(row, col)] = max(page_cards.get((row, col), -1), ratio[0])
+                                        # Pass 2: cropped padded grayscale OCR fallback for any missed badge.
+                                        ocr = self._get_ocr()
+                                        badge_tmp = screenshot.with_name("preset-badge.png")
+                                        for row in range(3):
+                                            for col in range(2):
+                                                if (row, col) in page_cards or ocr is None:
+                                                    continue
+                                                x1, y1, x2, y2 = preset_card_badge_box(row, col)
+                                                crop = Image.fromarray(norm_arr[y1:y2, x1:x2]).convert("L")
+                                                padded = ImageOps.expand(
+                                                    crop.resize((crop.width * 3, crop.height * 3), Image.Resampling.BICUBIC),
+                                                    border=24,
+                                                    fill=35,
+                                                )
+                                                padded.save(badge_tmp)
+                                                try:
+                                                    b_lines = ocr.recognize(badge_tmp, cancelled=cancelled, timeout=2)
+                                                    b_txt = "".join(str(wd.get("text", "")) for ln in b_lines for wd in (ln.get("words") or []))
+                                                    ratio = parse_owned_ratio(b_txt)
+                                                    if ratio is not None:
+                                                        page_cards[(row, col)] = ratio[0]
+                                                except Exception:
+                                                    pass
+                                        for (row, col), owned in page_cards.items():
+                                            all_cards.append((page, row, col, owned))
+                                        self.runner.log(
+                                            f"    预设第 {page + 1} 页拥有数：" + "，".join(
+                                                f"({r + 1}行{c + 1}列={o})" for (r, c), o in sorted(page_cards.items())
+                                            )
+                                        )
+                                        if page == 0 and preset_modal_has_scrollbar(screenshot) and not self.runner.dry_run and hasattr(self.runner.controller, "scroll"):
+                                            page_sig = norm_arr[240:820, 320:1700].copy()
+                                            self.runner.controller.scroll(round(w_img * 0.50), round(h_img * 0.52), -6)
+                                            self.runner.stop_event.wait(0.55)
+                                            if self.runner._capture_for_matching(screenshot, loading=True) is False:
+                                                break
+                                            with Image.open(screenshot) as nxt_im:
+                                                nxt_arr = np.asarray(nxt_im.convert("RGB").resize((1920, 1080)))
+                                            if float(np.abs(nxt_arr[240:820, 320:1700].astype(np.float32) - page_sig.astype(np.float32)).mean()) >= 4.0:
+                                                scrolled_pages = 1
+                                                continue
+                                        break
+                                    best = choose_best_preset_card(all_cards)
+                                    if best is not None:
+                                        b_page, b_row, b_col, b_owned = best
+                                        if scrolled_pages > 0 and b_page < scrolled_pages and not self.runner.dry_run and hasattr(self.runner.controller, "scroll"):
+                                            self.runner.controller.scroll(round(w_img * 0.50), round(h_img * 0.52), 8)
+                                            self.runner.stop_event.wait(0.55)
+                                        cx, cy = scale_point(preset_card_slot_center(b_row, b_col), w_img, h_img)
+                                        self.runner.log(
+                                            f"    选中预设方案：第 {b_page + 1} 页 {b_row + 1} 行 {b_col + 1} 列（拥有 {b_owned} 件），点击「应用方案」。"
+                                        )
+                                        self._tap(cx, cy, wait=0.45)
+                                        apply_btn = ef.find("应用方案", region=(0.68, 0.78, 0.94, 0.94))
+                                        ax, ay = apply_btn.center if apply_btn else scale_point((1564, 905), w_img, h_img)
+                                        self._tap(ax, ay, wait=0.75)
+                                        preset_applied = True
+                                        preset_pending_use = True
+                                    else:
+                                        self.runner.log("    未识别到预设拥有数，默认应用右侧下方的推荐预设。")
+                                        self._tap(*scale_point(preset_card_slot_center(1, 0), w_img, h_img), wait=0.45)
+                                        self._tap(*scale_point((1564, 905), w_img, h_img), wait=0.75)
+                                        preset_applied = True
+                                        preset_pending_use = True
+                                    last_action_at = time.monotonic()
+                                    continue
+                                elif target == "auto_equip_dice":
+                                    w_img, h_img = ef.image.size
+                                    if not preset_applied:
+                                        # Arrived directly at edit page (e.g. scheme list full): click 预设方案 first.
+                                        preset_edit = ef.find("预设方案", region=(0.50, 0.78, 0.76, 0.94))
+                                        self.runner.log("    当前处于编辑页，点击「预设方案」打开预设列表。")
+                                        self._tap(*(preset_edit.center if preset_edit else scale_point((1150, 922), w_img, h_img)), wait=0.75)
+                                        last_action_at = time.monotonic()
+                                        continue
+                                    self.runner.log("    预设已应用，点击「完成调整」。")
+                                    self._tap(*scale_point((1527, 938), w_img, h_img), wait=0.9)
+                                    preset_pending_use = True
+                                    last_action_at = time.monotonic()
+                                    continue
                                 elif target == "wheel_f":
                                     if not self.runner.dry_run and hasattr(self.runner.controller, "scroll"):
                                         self.runner.controller.scroll(round(ef.image.width * 0.5), round(ef.image.height * 0.5), -1)
@@ -1428,15 +1805,18 @@ class DiceDuelSession:
                             ):
                                 # Close to NPC so floating waypoint disappeared: walk directly toward overhead level badge/title
                                 if self._walk_to_nearby_waypoint(screenshot, max_steps=14):
+                                    # Immediately run OCR on the next frame and suppress blind camera spinning!
+                                    last_ocr_at = 0.0
+                                    suppress_camera_scan_until = time.monotonic() + 3.5
                                     last_action_at = time.monotonic()
                                     continue
 
                     # 7. Overworld dice waypoint -> check different-layer badge first, then try 隧铠 flight
-                    wp_now = find_dice_waypoint(screenshot)
-                    has_wp = wp_now is not None
+                    det_now = self._detect_marker(screenshot)
+                    has_wp = det_now is not None
                     if has_wp:
                         camera_scan_steps = 0
-                    if has_wp and not need_next_opponent and is_waypoint_different_layer(screenshot, wp_now[0]):
+                    if has_wp and not need_next_opponent and det_now.diff_layer:
                         msg = "检测到目标 NPC 带有分层图标（位于地底或室内不同层），请手动走到该 NPC 面前后再次启动。"
                         self.runner.log(f"    {msg}")
                         raise TaskSafetyStop(msg)
@@ -1467,11 +1847,14 @@ class DiceDuelSession:
                             continue
 
                     # 8. Started directly in overworld with no tracked waypoint -> lift pitch & pan if minimap shows dice, else press F1
-                    # (Never press F1 during an active dice match or right after landing from flight!)
+                    # (Never spin camera if we're already standing in front of an NPC badge or just spotted an [F] prompt!)
                     has_mm_dice = (not has_wp) and (find_minimap_dice(screenshot) is not None)
+                    has_npc_badge = (not has_wp) and (find_overhead_level_badge(screenshot) is not None)
                     if (
                         not has_wp
                         and not need_next_opponent
+                        and not has_npc_badge
+                        and now >= suppress_camera_scan_until
                         and (flight_attempts > 0 or has_mm_dice)
                         and fast_traveled_at is None
                         and camera_scan_steps < 12

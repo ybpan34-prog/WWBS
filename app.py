@@ -245,6 +245,7 @@ UPDATE_NOTICE = """v1.3.5 更新内容
 2. 请将游戏窗口调整为 1920*1080p 或等比例缩放。
 3. 请先完成周本的新手教程，并将速度调整至 MAX。"""
 UPDATE_HISTORY = [
+    ('v1.7.3', (APP_DIR / 'release-notes-v1.7.3.md').read_text(encoding='utf-8').strip()),
     ('v1.7.1', (APP_DIR / 'release-notes-v1.7.1.md').read_text(encoding='utf-8').strip()),
     ('v1.7.1-beta5', (APP_DIR / 'release-notes-v1.7.1-beta5.md').read_text(encoding='utf-8').strip()),
     ('v1.7.1-beta4', (APP_DIR / 'release-notes-v1.7.1-beta4.md').read_text(encoding='utf-8').strip()),
@@ -2319,13 +2320,13 @@ class App:
         self.header.pack(side=TOP, fill=X)
         Label(self.header, text="wwbs", font=(FONT_FAMILY, 22, "bold"), fg=COLORS["text"], bg=COLORS["app_bg"]).pack(side=LEFT)
         self._appearance_button = self._ui_button(
-            self.header, text=self._appearance_button_text(), command=self._toggle_appearance, width=10)
+            self.header, text=self._appearance_button_text(), command=self._toggle_appearance, width=8)
         self._appearance_button.pack(side=RIGHT)
-        self._rounded_button(self.header, "检查更新", self._check_for_updates, width=92).pack(side=RIGHT, padx=(0, 8))
-        self._rounded_button(self.header, "关于", self._show_about, width=66).pack(side=RIGHT, padx=(0, 8))
-        self._rounded_button(self.header, "更新公告", self._show_update_history, width=92).pack(side=RIGHT, padx=(0, 12))
+        self._rounded_button(self.header, "检查更新", self._check_for_updates, width=86).pack(side=RIGHT, padx=(0, 6))
+        self._rounded_button(self.header, "关于", self._show_about, width=60).pack(side=RIGHT, padx=(0, 6))
+        self._rounded_button(self.header, "更新公告", self._show_update_history, width=86).pack(side=RIGHT, padx=(0, 10))
         Label(self.header, text=FREE_NOTICE, font=(FONT_FAMILY, 9), fg=COLORS["text"],
-              bg=COLORS["app_bg"], width=1, anchor="w").pack(side=LEFT, fill=X, expand=True, padx=(10, 12))
+              bg=COLORS["app_bg"], width=1, anchor="w").pack(side=LEFT, fill=X, expand=True, padx=(10, 8))
 
         nav = Frame(self.root, padx=24, bg=COLORS["app_bg"])
         nav.pack(side=TOP, fill=X, pady=(0, 8))
@@ -2772,8 +2773,9 @@ class App:
                     surface.create_line(width - 6, thumb_top, width - 6, thumb_top + thumb_height,
                                         fill=COLORS["muted"], width=4, capstyle="round")
                 if custom is not None:
-                    surface.create_window(7, 7, window=custom, anchor="nw", width=width - 20,
-                                          height=27)
+                    entry_h = max(27, entry_height - 14)
+                    surface.create_window(7, (entry_height - entry_h) // 2, window=custom,
+                                          anchor="nw", width=width - 20, height=entry_h)
 
             def scroll_list(event) -> str:
                 nonlocal offset
@@ -3028,9 +3030,11 @@ class App:
         width = card.winfo_width()
         if not 0 <= event.x < width or not 0 <= event.y < card.winfo_height():
             return
-        if width - 82 <= event.x <= width - 45 and event.y < 58:
+        nb = getattr(card, "_notice_bounds", (width - 82, 0, width - 45, 58))
+        header_bottom = getattr(card, "_header_hit_bottom", 65)
+        if nb[0] <= event.x <= nb[2] and nb[1] <= event.y <= nb[3]:
             self._show_run_notice(notice_key)
-        elif not with_zone or event.y < 65:
+        elif not with_zone or event.y < header_bottom:
             command()
 
     def _make_start_action_card(self, parent: Frame, key: str, title: str, detail: str,
@@ -3103,21 +3107,30 @@ class App:
             self._paint_rounded_card(card, 2, 2, width - 3, height - 3, 13,
                                      COLORS["line_soft"] if state == "pressed" else
                                      COLORS["panel"] if state == "hover" else COLORS["panel_alt"])
-            for offset_y in (25, 31, 37):
-                card.create_oval(19, offset_y, 22, offset_y + 3,
-                                 fill=COLORS["muted"], outline="", tags="shape")
-            text_width = max(130, width - 145)
-            title_item = card.create_text(51, 14, text=title, anchor="nw", fill=COLORS["text"],
+            ui_scale = max(1.0, float(self.root.tk.call("tk", "scaling")) / (96.0 / 72.0))
+            q_font = cached_font(card, FONT_FAMILY, 9, "bold")
+            q_size = max(22, int(q_font.metrics("linespace")) + 6)
+            right_reserve = round(42 * ui_scale) + q_size + round(36 * ui_scale)
+            text_x = round(51 * min(ui_scale, 1.35))
+            dot_x = round(19 * min(ui_scale, 1.35))
+            text_width = max(130, width - text_x - right_reserve + round(24 * min(ui_scale, 1.35)))
+            title_item = card.create_text(text_x, 14, text=title, anchor="nw", fill=COLORS["text"],
                                           width=text_width, font=(FONT_FAMILY, 11, "bold"), tags="shape")
             title_box = card.bbox(title_item)
+            title_mid = round((title_box[1] + title_box[3]) / 2) if title_box else 31
+            dot_gap = max(6, round(title_line * 0.28))
+            dot_r = max(3, round(3 * min(ui_scale, 1.4)))
+            for offset_y in (title_mid - dot_gap, title_mid, title_mid + dot_gap):
+                card.create_oval(dot_x, offset_y - dot_r // 2, dot_x + dot_r, offset_y + dot_r - dot_r // 2,
+                                 fill=COLORS["muted"], outline="", tags="shape")
             desc_top = (title_box[3] + 4) if title_box else 38
-            description = card.create_text(51, desc_top, text=detail, anchor="nw", fill=COLORS["muted"],
+            description = card.create_text(text_x, desc_top, text=detail, anchor="nw", fill=COLORS["muted"],
                                            width=text_width, font=(FONT_FAMILY, 9), tags="shape")
             desc_box = card.bbox(description)
             content_bottom = desc_box[3] if desc_box else (desc_top + detail_line)
             if warning_text:
-                warning = card.create_text(51, content_bottom + 4, text=warning_text,
-                                           anchor="nw", fill=COLORS["danger"], width=max(130, width - 72),
+                warning = card.create_text(text_x, content_bottom + 4, text=warning_text,
+                                           anchor="nw", fill=COLORS["danger"], width=max(130, width - text_x - 20),
                                            font=(FONT_FAMILY, 9), tags="shape")
                 warning_box = card.bbox(warning)
                 if warning_box:
@@ -3129,15 +3142,21 @@ class App:
                 card.configure(height=height)
                 draw(state)
                 return
-            card.create_oval(width - 72, 23, width - 50, 45,
+            icon_y = max(q_size // 2 + 12, title_mid)
+            q_cx = width - round(44 * min(ui_scale, 1.45)) - q_size // 2
+            card._notice_bounds = (q_cx - q_size // 2 - 6, icon_y - q_size // 2 - 6,
+                                   q_cx + q_size // 2 + 6, icon_y + q_size // 2 + 6)
+            card._header_hit_bottom = actual_row_top if controls else height
+            card.create_oval(q_cx - q_size // 2, icon_y - q_size // 2,
+                             q_cx + q_size // 2, icon_y + q_size // 2,
                              outline=COLORS["muted"], width=1, tags="shape")
-            card.create_text(width - 61, 34, text="?", fill=COLORS["muted"],
+            card.create_text(q_cx, icon_y, text="?", fill=COLORS["muted"],
                              font=(FONT_FAMILY, 9, "bold"), tags="shape")
-            card.create_text(width - 25, 34, text="›", fill=COLORS["text"],
+            card.create_text(width - round(22 * min(ui_scale, 1.45)), icon_y, text="›", fill=COLORS["text"],
                              font=(FONT_FAMILY, 19), tags="shape")
             for idx, (_label, _variable, _values, _widget, window) in enumerate(control_rows):
-                card.coords(window, 55, actual_row_top + idx * row_step)
-                card.itemconfigure(window, width=max(120, width - 80))
+                card.coords(window, text_x + 4, actual_row_top + idx * row_step)
+                card.itemconfigure(window, width=max(120, width - text_x - 28))
             card.tag_lower("shape")
 
         card.bind("<Configure>", lambda _event: draw())
@@ -3341,10 +3360,14 @@ class App:
         canvas.delete("all")
         canvas.create_image(0, 0, image=self.theme_banner_photo, anchor="nw")
         text_x = width - 38
-        canvas.create_text(text_x, 53 if self.theme_id == "orange" else 67, text=definition["banner_title"], anchor="e", fill=title_color, font=(FONT_FAMILY, 22, "bold"))
+        banner_title_line = cached_font(canvas, FONT_FAMILY, 22, "bold").metrics("linespace")
+        banner_sub_line = cached_font(canvas, FONT_FAMILY, 11).metrics("linespace")
+        title_y = max(round(banner_title_line * 0.55) + 12, round(height * (0.30 if self.theme_id == "orange" else 0.36)))
+        sub_y = min(height - max(18, round(banner_sub_line * 0.65)), title_y + max(34, round(banner_title_line * 0.72) + round(banner_sub_line * 0.55)))
+        canvas.create_text(text_x, title_y, text=definition["banner_title"], anchor="e", fill=title_color, font=(FONT_FAMILY, 22, "bold"))
         canvas.create_text(
             text_x,
-            108,
+            sub_y,
             text=definition["banner_subtitle"], justify=RIGHT,
             anchor="e",
             fill=subtitle_color,
@@ -3568,8 +3591,8 @@ class App:
             self._polish_widgets(child)
 
     def _build_start_tab(self) -> None:
-        self.start_tab.columnconfigure(1, weight=3, minsize=310, uniform="start_columns")
-        self.start_tab.columnconfigure(2, weight=2, minsize=280, uniform="start_columns")
+        self.start_tab.columnconfigure(1, weight=5, minsize=380, uniform="start_columns")
+        self.start_tab.columnconfigure(2, weight=4, minsize=320, uniform="start_columns")
         self.start_tab.rowconfigure(0, weight=1)
 
         sidebar = Frame(self.start_tab, bg=COLORS["panel"])
@@ -3784,17 +3807,19 @@ class App:
               bg=COLORS["panel_alt"]).pack(anchor="w", pady=(0, 9))
         Label(log_card, textvariable=self.status, fg=COLORS["primary"],
               bg=COLORS["panel_alt"], anchor="w").pack(fill=X, pady=(0, 8))
-        self.detail = Text(log_card, height=8, wrap="word", font=(FONT_FAMILY, 10), relief="flat", bd=0)
+        self.detail = Text(log_card, height=8, wrap="word", font=(FONT_FAMILY, 10), relief="flat", bd=0, padx=6, pady=4)
         self.detail.pack(fill=BOTH, expand=True)
         self.detail.bind("<MouseWheel>", self._scroll_detail_log, add="+")
         self.detail.bind("<Button-4>", lambda _event: self._scroll_detail_log_units(-3), add="+")
         self.detail.bind("<Button-5>", lambda _event: self._scroll_detail_log_units(3), add="+")
 
     def _run_notice_button(self, parent: Frame, notice_key: str) -> Canvas:
+        q_font = cached_font(parent, FONT_FAMILY, 10, "bold")
+        size = max(30, int(q_font.metrics("linespace")) + 12)
         button = Canvas(
             parent,
-            width=30,
-            height=30,
+            width=size,
+            height=size,
             bg=COLORS["panel_alt"],
             highlightthickness=0,
             cursor="hand2",
@@ -3805,8 +3830,8 @@ class App:
         def draw(hovered: bool = False) -> None:
             button.delete("all")
             color = COLORS["primary"] if hovered else COLORS["muted"]
-            button.create_oval(4, 4, 26, 26, outline=color, width=2)
-            button.create_text(15, 15, text="?", fill=color, font=(FONT_FAMILY, 10, "bold"))
+            button.create_oval(4, 4, size - 4, size - 4, outline=color, width=2)
+            button.create_text(size / 2, size / 2, text="?", fill=color, font=(FONT_FAMILY, 10, "bold"))
 
         draw()
         button.bind("<Enter>", lambda _event: draw(True))
@@ -7355,13 +7380,20 @@ class App:
 
     def _configure_main_window_size(self) -> None:
         left, top, right, bottom = self._update_work_area()
-        decoration = max(32, self.root.winfo_rooty()-self.root.winfo_y())+8
-        width = min(1280, max(1, right-left-60))
-        desired_height = 1320 if getattr(self, 'theme_id', 'simple') == 'simple' else 1410
-        height = min(desired_height, max(1, bottom-top-decoration-40))
-        x, y = left+(right-left-width)//2, top+(bottom-top-height-decoration)//2
+        work_w = max(1, right - left)
+        work_h = max(1, bottom - top)
+        decoration = max(32, self.root.winfo_rooty() - self.root.winfo_y()) + 8
+        # Scale proportionally to the monitor's real DPI work area so high-DPI screens
+        # (e.g. 2880x1800 @ 175%) don't squeeze the header, task cards, and status log.
+        desired_width = max(1360, int(work_w * 0.72))
+        width = min(max(1, work_w - 60), min(1920, desired_width))
+        base_height = 1320 if getattr(self, 'theme_id', 'simple') == 'simple' else 1410
+        desired_height = max(base_height, int(work_h * 0.86))
+        height = min(max(1, work_h - decoration - 40), min(1560, desired_height))
+        x = left + (work_w - width) // 2
+        y = top + (work_h - height - decoration) // 2
         self.root.geometry(f"{width}x{height}{x:+d}{y:+d}")
-        self.root.minsize(min(900, width), min(720, height))
+        self.root.minsize(min(1080, width), min(720, height))
         self.root.resizable(True, True)
 
     def _startup_detect_local_settings(self) -> None:

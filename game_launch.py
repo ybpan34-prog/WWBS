@@ -128,7 +128,10 @@ def decide(rows, channel=None, reward=False, selected=False):
             return '选择鸣潮', find('鸣潮')
         if channel == 'WeGame' and '鸣潮' not in text:
             return '等待鸣潮详情页', None
-        return '启动游戏', find('启动游戏|开始游戏|进入游戏|立即启动|立即进入')
+        launch = find('启动游戏|开始游戏|进入游戏|立即启动|立即进入')
+        if not launch and channel == 'WeGame' and selected:
+            launch = find('启动')
+        return '启动游戏', launch
     monthly = bool(re.search('月相观测卡|月相观测凭证|月相观测补给', text))
     if re.search('续费|购买|充值|支付|到期|商城|订购|立即续', text):
         return '关闭提示', find('取消|稍后再说|暂不续费|关闭') if monthly else None
@@ -195,7 +198,11 @@ def wegame_detail(image, point):
         area = gray[top:bottom,left:right]
         with Image.open(Path(__file__).parent/'templates'/('wegame_'+name+'.png')) as ref:
             template = np.array(ref)
-        for scale in dict.fromkeys((x/77, w/1600, 1, .8, 1.25, 1.5, 2)):
+        scales = dict.fromkeys((
+            round(w / 1280, 3), round(x / 77, 3), round(w / 1600, 3),
+            0.8, 1, 1.15, 1.2, 1.25, 1.3, 1.35, 1.4, 1.45, 1.5, 1.75, 2,
+        ))
+        for scale in scales:
             target = cv2.resize(template,None,fx=scale,fy=scale)
             th,tw = target.shape
             if th > area.shape[0] or tw > area.shape[1]:
@@ -206,7 +213,7 @@ def wegame_detail(image, point):
     start = locate('start',(w*2//3,h*3//4,w,h))
     if start and 0 <= start[0]-x < w and 0 <= start[1] < h:
         r,g,b = image.convert('RGB').getpixel((start[0]-x,start[1]))
-        if r>220 and g>125 and r-b>75:
+        if r>205 and g>125 and r-b>60:
             return '启动游戏', start
     badge = locate('event',(w//10,h//20,w//2,h//2))
     close = locate('close',(w//2,h//20,w-10,h//2))
@@ -242,6 +249,55 @@ def login_screen(frame):
     return None
 
 
+def official_start_button(frame, ocr, stop):
+    """Locate the official launcher's cyan '进入游戏' pill when full-frame OCR misses it."""
+    import cv2
+    import numpy as np
+    from PIL import ImageOps
+
+    with Image.open(frame) as source:
+        image = source.convert('RGB')
+    w, h = image.size
+    x0, y0 = int(w * 0.68), int(h * 0.68)
+    roi = np.asarray(image.crop((x0, y0, w, h))).astype(int)
+    r, g, b = roi.transpose(2, 0, 1)
+    cyan = ((g > 115) & (b > 110) & (g - r > 50) & (b - r > 45)).astype(np.uint8) * 255
+    num, _, stats, _ = cv2.connectedComponentsWithStats(cyan)
+    candidates = []
+    for i in range(1, num):
+        x, y, cw, ch, area = stats[i]
+        if not (0.10 * w <= cw <= 0.30 * w and 0.04 * h <= ch <= 0.16 * h):
+            continue
+        if area / max(1, cw * ch) < 0.72:
+            continue
+        aspect = cw / max(1, ch)
+        if not (2.8 <= aspect <= 6.2):
+            continue
+        pill_rgb = image.crop((x0 + x, y0 + y, x0 + x + cw, y0 + y + ch))
+        gray = np.asarray(pill_rgb.convert('L'))
+        dark_ratio = float((gray < 95).mean())
+        if not (0.04 <= dark_ratio <= 0.42):
+            continue
+        candidates.append((x0 + x, y0 + y, cw, ch, pill_rgb))
+    if len(candidates) != 1:
+        return None
+    px, py, cw, ch, pill_rgb = candidates[0]
+    # Dark text on bright cyan gives maximum contrast in the G channel once padded & upscaled.
+    enhanced = ImageOps.expand(
+        pill_rgb.getchannel('G').resize((cw * 2, ch * 2), Image.Resampling.BILINEAR),
+        border=24,
+        fill=255,
+    )
+    crop_path = frame.with_name('official-button.png')
+    enhanced.save(crop_path)
+    text = ''.join(t for t, _ in lines(ocr.recognize(crop_path, cancelled=stop.is_set)))
+    if not text or re.search(r'更新|下载|安装|修复|暂停|取消|校验|重试|登录|验证|继续', text):
+        return None
+    if re.search(r'启动游戏|开始游戏|进入游戏|立即启动|立即进入|进入|进人|开始|启动', text):
+        return int(px + cw // 2), int(py + ch // 2)
+    return None
+
+
 def inspect_frame(frame, ocr, stop, channel, reward, selected):
     rows = list(lines(ocr.recognize(frame, cancelled=stop.is_set)))
     result = decide(rows, channel, reward, selected)
@@ -256,6 +312,12 @@ def inspect_frame(frame, ocr, stop, channel, reward, selected):
             return '领取月卡', (round(w*.5), round(h*.889))
     if not channel and result[0] in ('进入游戏', '关闭公告') and not result[1]:
         return login_screen(frame) or result
+    if channel == '官服':
+        if result[0] == '启动游戏' and not result[1]:
+            btn = official_start_button(frame, ocr, stop)
+            if btn:
+                return '启动游戏', btn
+        return result
     if channel != 'WeGame' or result[0] in ('验证', '更新中'):
         return result
     with Image.open(frame) as image:
@@ -263,7 +325,14 @@ def inspect_frame(frame, ocr, stop, channel, reward, selected):
         point = sidebar_game(image)
         if point:
             detail = wegame_detail(image, point)
-            if detail and (detail[0] != '等待鸣潮详情页' or not result[1] or not selected):
+            if detail:
+                if detail[0] != '等待鸣潮详情页' or not result[1] or not selected:
+                    return detail
+                rx, ry = result[1]
+                if rx > width * 0.60 and ry > height * 0.75:
+                    pr, pg, pb = image.convert('RGB').getpixel((max(0, rx - 30), ry))
+                    if pr > 205 and pg > 125 and pr - pb > 60:
+                        return result
                 return detail
     if selected:
         # A store promotion can also say "开始游戏". Require a detail title

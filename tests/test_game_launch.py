@@ -109,6 +109,41 @@ class LaunchTests(unittest.TestCase):
         self.assertIsNone(g.decide(rows("开始游戏"),"WeGame")[1])
         self.assertEqual(g.decide(rows("鸣潮","开始游戏"),"WeGame")[1],(10,50))
         self.assertEqual(g.decide(rows("鸣潮","开始游戏"),"WeGame",selected=True)[1],(11,50))
+        self.assertEqual(g.decide(rows("鸣潮","启动"),"WeGame",selected=True),("启动游戏",(11,50)))
+        self.assertEqual(g.decide(rows("鸣潮","启动"),"WeGame",selected=False),("选择鸣潮",(10,50)))
+
+    def test_wegame_4_0_scaled_start_button(self):
+        # Verify scaled WeGame 4.0 launch button at 1768x995 (~1.38x) matches cleanly.
+        import cv2
+        import numpy as np
+        screen = g.Image.new('RGB', (1768, 995), 'black')
+        screen.paste('#ffda84', (2, 390, 5, 420))
+        screen.paste('#ebad58', (1287, 881, 1647, 950))
+        with g.Image.open(Path(g.__file__).parent / 'templates' / 'wegame_start.png') as ref:
+            scaled = ref.resize((round(ref.width * 1.38), round(ref.height * 1.38)))
+            screen.paste(scaled, (1413, 891))
+        result = g.wegame_detail(screen, (101, 402))
+        self.assertIsNotNone(result)
+        self.assertEqual(result[0], '启动游戏')
+        self.assertIsNotNone(result[1])
+        self.assertAlmostEqual(result[1][0], 1468, delta=12)
+        self.assertAlmostEqual(result[1][1], 915, delta=12)
+
+    def test_official_cyan_start_pill_and_negative_safety(self):
+        with g.tempfile.TemporaryDirectory() as folder:
+            frame = Path(folder) / 'official.png'
+            image = g.Image.new('RGB', (1600, 900), (20, 20, 20))
+            image.paste((8, 156, 196), (1260, 710, 1560, 780))
+            # Add dark horizontal strokes simulating button text so dark_ratio check passes.
+            image.paste((12, 24, 28), (1340, 730, 1480, 758))
+            image.save(frame)
+            with patch.object(g, 'lines', return_value=rows('进入游戏')):
+                self.assertEqual(g.official_start_button(frame, Mock(), Mock()), (1410, 745))
+            for bad_text in ('立即更新', '下载中', '暂停下载', '安全验证', '账号登录'):
+                with patch.object(g, 'lines', return_value=rows(bad_text)):
+                    self.assertIsNone(g.official_start_button(frame, Mock(), Mock()))
+            with patch.object(g, 'lines', return_value=rows('进入戲')):
+                self.assertEqual(g.official_start_button(frame, Mock(), Mock()), (1410, 745))
 
     def test_pre_cancel(self):
         with patch.object(g,'window') as window:

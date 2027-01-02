@@ -387,18 +387,210 @@ def scan_equip_grid(frame_or_path: np.ndarray | str | Path) -> list[EquipSlot]:
 
 
 def plan_best_dice_swaps(
-    slots: list[EquipSlot], target_count: int = 6
+    slots: list[EquipSlot],
+    target_count: int = 6,
+    *,
+    max_legendary: int | None = 1,
 ) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
-    """Return (unequip_minus_points, equip_center_points) to equip the highest-rarity items."""
+    """Return (unequip_minus_points, equip_center_points) to equip the highest-rarity items.
+
+    When `max_legendary` is set (default 1 for dice), refuses to select more than that many
+    rarity-5 items so the planner respects the game's 1-legendary-die limit.
+    Pass `max_legendary=None` for collectibles where multiple high-rarity curios are allowed.
+    """
     if not slots:
         return [], []
     effective_target = min(target_count, len(slots))
     # Prefer higher rarity; keep already-equipped items on ties to minimize clicks.
     ranked = sorted(slots, key=lambda s: (s.rarity, 1 if s.equipped else 0, -s.row, -s.col), reverse=True)
-    desired = {(s.row, s.col) for s in ranked[:effective_target]}
+    desired: set[tuple[int, int]] = set()
+    legendary_chosen = 0
+    for s in ranked:
+        if len(desired) >= effective_target:
+            break
+        if max_legendary is not None and s.rarity >= 5 and legendary_chosen >= max_legendary:
+            continue
+        desired.add((s.row, s.col))
+        if s.rarity >= 5:
+            legendary_chosen += 1
     unequip_pts = [s.minus_point for s in slots if s.equipped and (s.row, s.col) not in desired]
-    equip_pts = [s.center for s in ranked[:effective_target] if not s.equipped]
+    equip_pts = [s.center for s in ranked if (s.row, s.col) in desired and not s.equipped]
     return unequip_pts, equip_pts
+
+
+@dataclass(frozen=True)
+class MarkerDetection:
+    x: int
+    y: int
+    score: float
+    edge: bool = False
+    diff_layer: bool = False
+
+
+@lru_cache(maxsize=1)
+def _build_chevron_kernel() -> np.ndarray:
+    """Procedurally generate a 15x15 rightward-pointing outward chevron template."""
+    size = 15
+    img = np.zeros((size, size), dtype=np.float32)
+    pts = np.array([[4, 2], [11, 7], [4, 12]], dtype=np.int32)
+    cv2.polylines(img, [pts], isClosed=False, color=255.0, thickness=2, lineType=cv2.LINE_AA)
+    return cv2.GaussianBlur(img, (3, 3), 0.7)
+
+
+def _edge_chevron_score(gray: np.ndarray, wx: int, wy: int) -> float:
+    """Score an outward-pointing HUD-edge arrow radially beyond `(wx, wy)` in 1920x1080 coords."""
+    dx = wx - 960.0
+    dy = wy - 540.0
+    if dx == 0.0 and dy == 0.0:
+        return 0.0
+    # Wuthering Waves clamps off-screen tracked markers along a smooth ellipse around the reticle
+    # (slightly elevated above screen center during ground movement and wider near side HUDs).
+    e_center = abs((dx / 555.0) ** 2 + (dy / 306.0) ** 2 - 1.0)
+    e_high = abs((dx / 584.0) ** 2 + ((wy - 492.0) / 354.0) ** 2 - 1.0)
+    e_wide = abs((dx / 668.0) ** 2 + ((wy - 492.0) / 354.0) ** 2 - 1.0)
+    if e_wide >= 0.085 and min(e_center, e_high) > 0.145:
+        return 0.0
+    theta = float(np.arctan2(dy, dx))
+    cx = wx + 34.5 * float(np.cos(theta))
+    cy = wy + 34.5 * float(np.sin(theta))
+    mat = cv2.getRotationMatrix2D((cx, cy), float(np.degrees(theta)), 1.0)
+    mat[:, 2] += (10.0 - cx, 10.0 - cy)
+    tile = cv2.warpAffine(gray, mat, (21, 21), flags=cv2.INTER_LINEAR, borderValue=0)
+    if tile.size == 0 or float(tile.max()) < 165.0 or float(tile.std()) < 10.0:
+        return 0.0
+    res = cv2.matchTemplate(tile.astype(np.float32), _build_chevron_kernel(), cv2.TM_CCOEFF_NORMED)
+    return max(0.0, float(res.max()))
+
+
+def _distance_suffix_score(gray: np.ndarray, wx: int, wy: int) -> float:
+    """Detect whether bright crisp distance text ('XX米') renders beneath the marker icon."""
+    x1, x2 = max(0, wx - 26), min(1920, wx + 44)
+    y1, y2 = max(0, wy + 16), min(1080, wy + 48)
+    patch = gray[y1:y2, x1:x2]
+    if patch.size == 0 or patch.shape[0] < 14 or patch.shape[1] < 24:
+        return 0.0
+    bright = (patch >= 185).astype(np.float32)
+    bright_ratio = float(bright.mean())
+    if bright_ratio < 0.03 or bright_ratio > 0.65:
+        return 0.0
+    # Crisp text exhibits high horizontal edge contrast compared to smooth sky or stone.
+    grad_x = np.abs(np.diff(patch.astype(np.float32), axis=1))
+    stroke_score = float(np.clip(grad_x.mean() / 42.0, 0.0, 1.0))
+    return round(0.55 * stroke_score + 0.45 * min(1.0, bright_ratio / 0.14), 4)
+
+
+def locate_dice_marker(
+    frame_or_path: np.ndarray | str | Path,
+    *,
+    threshold: float = 0.62,
+    require_cue: bool = True,
+) -> MarkerDetection | None:
+    """Detect the tracked dice marker with dimmed-frame gating and HUD-edge arrow classification.
+
+    Uses grayscale template matching on WWBS's own `waypoint_dice.png`, rejects dimmed UI/dialog
+    frames, and distinguishes in-view markers (distance label below) from clamped edge arrows
+    (radially outward chevron along the HUD clamp ellipse).
+    """
+    img, _, _ = _normalize_frame(frame_or_path)
+    tmpl = _load_templates().get("waypoint_dice")
+    if tmpl is None:
+        return None
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    tmpl_gray = cv2.cvtColor(tmpl, cv2.COLOR_BGR2GRAY)
+    # Exclude minimap, right party bar, and bottom action bar.
+    x1, y1, x2, y2 = 160, 84, 1760, 948
+    roi = gray[y1:y2, x1:x2]
+    if roi.shape[0] < tmpl_gray.shape[0] or roi.shape[1] < tmpl_gray.shape[1]:
+        return None
+    res = cv2.matchTemplate(roi, tmpl_gray, cv2.TM_CCOEFF_NORMED)
+    _, glyph, _, loc = cv2.minMaxLoc(res)
+    glyph_f = float(glyph)
+    if glyph_f < threshold:
+        return None
+    wx = x1 + loc[0] + tmpl_gray.shape[1] // 2
+    wy = y1 + loc[1] + tmpl_gray.shape[0] // 2
+    # Reject dimmed tutorial/loading/modal frames or flat washed-out glare.
+    face = gray[max(0, wy - 12) : min(1080, wy + 13), max(0, wx - 12) : min(1920, wx + 13)]
+    if face.size == 0 or float(face.std()) < 26.0 or not (95.0 <= float(face.mean()) <= 225.0):
+        return None
+    metre_cue = _distance_suffix_score(gray, wx, wy)
+    arrow_cue = _edge_chevron_score(gray, wx, wy)
+    is_edge = arrow_cue >= 0.56 and arrow_cue > metre_cue
+    if require_cue and not is_edge and metre_cue < 0.45 and glyph_f < 0.78:
+        return None
+    diff_layer = is_waypoint_different_layer(img, (wx, wy))
+    combined = min(1.0, 0.72 * glyph_f + 0.28 * max(metre_cue, arrow_cue))
+    return MarkerDetection(x=wx, y=wy, score=round(combined, 4), edge=is_edge, diff_layer=diff_layer)
+
+
+def parse_world_coords(text: str) -> tuple[int, int, int] | None:
+    """Parse bottom-left world coordinates '(x, y, z)' from HUD OCR text."""
+    import re as _re
+
+    if not text:
+        return None
+    m = _re.search(r"(-?\d{3,6})\s*[,，]\s*(-?\d{3,6})\s*[,，]\s*(-?\d{1,4})", text)
+    if not m:
+        return None
+    try:
+        return int(m.group(1)), int(m.group(2)), int(m.group(3))
+    except ValueError:
+        return None
+
+
+def _white_silhouette_score(patch_bgr: np.ndarray, tmpl_bgr: np.ndarray, threshold: int) -> float:
+    """Compare white icon silhouettes invariant to translucent background color (sand/sky/rock)."""
+    if patch_bgr.size == 0 or tmpl_bgr.size == 0:
+        return 0.0
+    p_mask = (patch_bgr.min(axis=2) >= threshold).astype(np.float32)
+    t_mask = (tmpl_bgr.min(axis=2) >= 200).astype(np.float32)
+    if float(t_mask.mean()) < 0.03:
+        return 0.0
+    res = cv2.matchTemplate(p_mask, t_mask, cv2.TM_CCOEFF_NORMED)
+    val = float(res.max())
+    return 0.0 if np.isnan(val) else val
+
+
+def exosuit_hud_mode(frame_or_path: np.ndarray | str | Path) -> str:
+    """Classify the 隧铠 (Exosuit) HUD state: 'pilot', 'ready', or ''.
+
+    Combines template matching with multi-threshold white-silhouette correlation so bright
+    sandstone/sky behind the translucent bottom-right toolbar does not hide the dismount icon.
+    """
+    img, _, _ = _normalize_frame(frame_or_path)
+    templates = _load_templates()
+    tmpl_t = templates.get("exosuit_dismount_t")
+    if tmpl_t is not None:
+        search_t = img[915:1015, 1475:1575]
+        res_t = cv2.matchTemplate(search_t, tmpl_t, cv2.TM_CCOEFF_NORMED)
+        if float(res_t.max()) >= 0.72:
+            return "pilot"
+        for thr in (185, 205, 222):
+            if _white_silhouette_score(search_t, tmpl_t, thr) >= 0.64:
+                return "pilot"
+    tmpl_ctrl = templates.get("exosuit_ctrl")
+    if tmpl_ctrl is not None:
+        search_c = img[620:710, 560:670]
+        res_c = cv2.matchTemplate(search_c, tmpl_ctrl, cv2.TM_CCOEFF_NORMED)
+        if float(res_c.max()) >= 0.76:
+            return "pilot"
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    left_arc = hsv[420:640, 575:645]
+    right_arc = hsv[420:640, 1275:1345]
+
+    def _red_ratio(patch: np.ndarray) -> float:
+        red = ((patch[:, :, 0] <= 10) | (patch[:, :, 0] >= 170)) & (patch[:, :, 1] > 120) & (patch[:, :, 2] > 150)
+        return float(red.mean())
+
+    if _red_ratio(left_arc) >= 0.015 and _red_ratio(right_arc) >= 0.015:
+        return "pilot"
+    # Check whether the bottom-right T gadget slot displays a visible white icon on foot.
+    slot_t = img[935:1005, 1492:1562]
+    if slot_t.size > 0:
+        white_ratio = float((slot_t.min(axis=2) >= 200).mean())
+        if 0.04 <= white_ratio <= 0.45:
+            return "ready"
+    return ""
 
 
 def find_dice_waypoint(
@@ -483,27 +675,7 @@ def find_minimap_dice(
 
 def is_exosuit_active(frame_or_path: np.ndarray | str | Path) -> bool:
     """Detect whether the 隧铠 (Exosuit) flight HUD is visible (works at any altitude)."""
-    img, _, _ = _normalize_frame(frame_or_path)
-    templates = _load_templates()
-    tmpl_t = templates.get("exosuit_dismount_t")
-    if tmpl_t is not None:
-        search_t = img[915:1015, 1475:1575]
-        res_t = cv2.matchTemplate(search_t, tmpl_t, cv2.TM_CCOEFF_NORMED)
-        if float(res_t.max()) >= 0.72:
-            return True
-    tmpl = templates.get("exosuit_ctrl")
-    if tmpl is not None:
-        search = img[620:710, 560:670]
-        res = cv2.matchTemplate(search, tmpl, cv2.TM_CCOEFF_NORMED)
-        if float(res.max()) >= 0.76:
-            return True
-    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-    left_arc = hsv[420:640, 575:645]
-    right_arc = hsv[420:640, 1275:1345]
-    def _red_ratio(patch: np.ndarray) -> float:
-        red = ((patch[:, :, 0] <= 10) | (patch[:, :, 0] >= 170)) & (patch[:, :, 1] > 120) & (patch[:, :, 2] > 150)
-        return float(red.mean())
-    return _red_ratio(left_arc) >= 0.015 and _red_ratio(right_arc) >= 0.015
+    return exosuit_hud_mode(frame_or_path) == "pilot"
 
 
 def find_unbeaten_chapter_boss(frame_or_path: np.ndarray | str | Path) -> tuple[int, int] | None:
@@ -681,3 +853,54 @@ def read_hp_ratios(frame_or_path: np.ndarray | str | Path) -> tuple[float, float
     my_ratio = _bar_ratio(974, 983, 272, 611)
     opp_ratio = _bar_ratio(327, 336, 1308, 1647)
     return my_ratio, opp_ratio
+
+
+def preset_card_slot_center(row: int, col: int) -> tuple[int, int]:
+    """Canonical 1920x1080 click center for a card in the 2x3 preset modal grid."""
+    return (500 if col == 0 else 1300, 330 + row * 218)
+
+
+def preset_card_badge_box(row: int, col: int) -> tuple[int, int, int, int]:
+    """Canonical 1920x1080 crop box (x1, y1, x2, y2) for the top-right 'X/10' badge."""
+    x1 = 832 if col == 0 else 1630
+    y1 = 234 + row * 218
+    return (x1, y1, x1 + 108, y1 + 40)
+
+
+def parse_owned_ratio(text: str) -> tuple[int, int] | None:
+    """Parse 'X/Y' (e.g. '8/10', '8／10', '《8/10') owned-count ratio from OCR text."""
+    import re as _re
+
+    if not text:
+        return None
+    normalized = text.replace("／", "/").replace("｜", "/").replace("|", "/")
+    m = _re.search(r"(\d{1,2})\s*/\s*(\d{1,2})", normalized)
+    if not m:
+        return None
+    owned, total = int(m.group(1)), int(m.group(2))
+    if total < 6 or total > 12 or owned < 0 or owned > total:
+        return None
+    return owned, total
+
+
+def choose_best_preset_card(
+    cards: list[tuple[int, int, int, int]],
+) -> tuple[int, int, int, int] | None:
+    """Choose the preset card with max `owned`; ties prefer lower (`page`, `row`) then right (`col`).
+
+    Each entry is `(page, row, col, owned)`.
+    """
+    if not cards:
+        return None
+    return max(cards, key=lambda c: (c[3], c[0], c[1], c[2]))
+
+
+def preset_modal_has_scrollbar(frame_or_path: np.ndarray | str | Path) -> bool:
+    """Return True if the cyan vertical scrollbar is visible on the right edge of the preset modal."""
+    img, _, _ = _normalize_frame(frame_or_path)
+    bar = img[235:825, 1745:1788]
+    if bar.size == 0:
+        return False
+    b, g, r = bar[:, :, 0].astype(int), bar[:, :, 1].astype(int), bar[:, :, 2].astype(int)
+    cyan = (g > 135) & (b > 135) & (g - r > 40)
+    return int(cyan.sum()) >= 350
