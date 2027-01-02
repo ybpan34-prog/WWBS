@@ -7,8 +7,8 @@ from unittest.mock import Mock, patch
 from PIL import Image, ImageFilter, ImageOps
 
 from tasks.combat_4c_entrance import EntranceFrame
-from tasks.guide_challenges import (FORGERY_ZONES, ForgeryChallenge, SCREENSHOT, _skip_target,
-                                    forgery_category, run_story_skip)
+from tasks.guide_challenges import (FORGERY_ZONES, FORGERY_ZONE_TEMPLATES, ForgeryChallenge, SCREENSHOT,
+                                    _skip_target, forgery_category, run_story_skip)
 from tasks.models import Step
 from tasks.runner import TaskRunner
 
@@ -151,7 +151,7 @@ class ForgeryTests(unittest.TestCase):
     def test_five_selectable_domains_open_their_own_rows(self):
         screenshot = Path(__file__).parent/'fixtures/forgery-five-zones.png'
         runner = TaskRunner(Mock(), Mock(), dry_run=False)
-        for target, expected_y in zip(FORGERY_ZONES, (266, 419, 572, 725, 878)):
+        for target, expected_y in zip(FORGERY_ZONE_TEMPLATES, (266, 419, 572, 725, 878)):
             with self.subTest(target=target):
                 ocr = Mock()
                 challenge = ForgeryChallenge(runner, ocr, target)
@@ -159,6 +159,78 @@ class ForgeryTests(unittest.TestCase):
                 self.assertTrue(challenge.select_row(screenshot))
                 runner.controller.tap.assert_called_once_with(1741, expected_y)
                 ocr.recognize.assert_not_called()
+
+    def test_all_25_domains_ordered_by_region_and_weapon(self):
+        self.assertEqual(len(FORGERY_ZONES), 25)
+        self.assertEqual(len(set(FORGERY_ZONES)), 25)
+        self.assertEqual(FORGERY_ZONES[:5], ("午夜的追忆", "午夜的暴雨", "午夜的污羽", "午夜的轰燃", "午夜的低鸣"))
+        self.assertEqual(FORGERY_ZONES[5:10], ("陨翼云渊", "静灭云渊", "裂斩云渊", "碎蚀云渊", "沉熄云渊"))
+        self.assertEqual(FORGERY_ZONES[10:15], ("荒萋旧殿", "残照终课", "灾逆旧殿", "虚诞终课", "余烬终课"))
+        self.assertEqual(FORGERY_ZONES[15:20], ("赦罪庭园", "浸礼海渊", "赞颂庭园", "祝祭海渊", "告解海渊"))
+        self.assertEqual(FORGERY_ZONES[20:25], ("熔毁废都", "旋雾之森", "侵蚀废都", "流月之森", "欲燃之森"))
+
+    def test_resume_from_any_stage_inside_domain(self):
+        step = Step(action='forgery_challenge', text='午夜的追忆')
+        for stage, expect_enter, expect_start, expect_battle, expect_collect, expect_claim, expect_restarts in (
+            ('prompt', 0, 2, 2, 2, 0, 1),
+            ('domain_orb', 0, 2, 2, 2, 0, 1),
+            ('battle', 0, 1, 2, 2, 0, 1),
+            ('reward', 0, 1, 1, 2, 0, 1),
+            ('claim', 0, 1, 1, 1, 1, 1),
+            ('settlement', 0, 2, 2, 2, 0, 2),
+        ):
+            with self.subTest(stage=stage):
+                runner = Mock(max_cycles=2, stop_event=Event())
+                challenge = ForgeryChallenge(runner, Mock(), '午夜的追忆')
+                challenge._detect_initial_stage = Mock(return_value=(stage, None))
+                challenge.enter = Mock(return_value=True)
+                challenge.start_combat = Mock(return_value=True)
+                challenge.claim = Mock()
+                challenge.run(step)
+                self.assertEqual(challenge.enter.call_count, expect_enter)
+                self.assertEqual(challenge.start_combat.call_count, expect_start)
+                self.assertEqual(runner._run_tower_battle.call_count, expect_battle)
+                self.assertEqual(runner._collect_daily_reward.call_count, expect_collect)
+                self.assertEqual(challenge.claim.call_count, expect_claim)
+                self.assertEqual(runner._click_daily_settlement_action.call_count, expect_restarts)
+
+    def test_resume_from_team_detail_and_refill(self):
+        from tasks.models import TaskNeedsReview
+        step = Step(action='forgery_challenge', text='午夜的追忆')
+        runner = Mock(max_cycles=1, stop_event=Event())
+        challenge = ForgeryChallenge(runner, Mock(), '午夜的追忆')
+        challenge._detect_initial_stage = Mock(return_value=('team', (1680, 980)))
+        challenge._start_team_into_domain = Mock(return_value=True)
+        challenge.enter = Mock(return_value=True)
+        challenge.start_combat = Mock(return_value=True)
+        challenge.run(step)
+        challenge.enter.assert_not_called()
+        challenge._start_team_into_domain.assert_called_once()
+        challenge.start_combat.assert_called_once()
+
+        detail_btn = Mock(center=(1680, 980))
+        challenge2 = ForgeryChallenge(runner, Mock(), '午夜的追忆')
+        challenge2._detect_initial_stage = Mock(return_value=('detail', ('荒萋旧殿', detail_btn)))
+        challenge2.enter = Mock(return_value=True)
+        challenge2.start_combat = Mock(return_value=True)
+        challenge2.run(step)
+        challenge2.enter.assert_called_once_with(start_detail=('荒萋旧殿', detail_btn))
+
+        challenge3 = ForgeryChallenge(runner, Mock(), '午夜的追忆')
+        challenge3._detect_initial_stage = Mock(return_value=('refill', None))
+        with self.assertRaises(TaskNeedsReview):
+            challenge3.run(step)
+
+    def test_select_row_scrolls_in_requested_direction_for_new_domains(self):
+        runner = Mock(stop_event=Event())
+        challenge = ForgeryChallenge(runner, Mock(), '午夜的追忆')
+        challenge.read = Mock(return_value=frame())
+        runner.controller.screenshot_to_client.side_effect = lambda x, y: (x, y)
+        self.assertTrue(challenge.select_row(SCREENSHOT, scroll_direction=-1))
+        runner.controller.wheel_at.assert_called_once_with(1728, 670, -480)
+        runner.controller.wheel_at.reset_mock()
+        self.assertTrue(challenge.select_row(SCREENSHOT, scroll_direction=1))
+        runner.controller.wheel_at.assert_called_once_with(1728, 670, 480)
 
     def test_approaches_start_orb_and_interacts_before_accepting_combat(self):
         runner = Mock(stop_event=Event())

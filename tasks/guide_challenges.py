@@ -10,6 +10,7 @@ from combat_vision import enemy_health_bar_present
 from image_matcher import _match_single_scale_gray
 from tasks.combat_4c_entrance import EntranceFrame
 from tasks.daily_checks import DailyStepChecks
+from tasks.daily_settlement import DailySettlement
 from tasks.daily_team import team_start_target
 from tasks.models import TaskNeedsReview
 from windows_client import BlankGameCapture, ClickTargetChanged
@@ -18,7 +19,47 @@ from windows_ocr import WindowsOcr
 
 APP_DIR = Path(__file__).resolve().parent.parent
 SCREENSHOT = APP_DIR / "_runtime_screenshot.png"
-FORGERY_ZONES = ("陨翼云渊", "静灭云渊", "裂斩云渊", "碎蚀云渊", "沉熄云渊")
+# Ordered newest region first (matching DAILY_ZONE_NAMES), and by the in-game
+# 索拉指南 weapon order inside each region: 迅刀 -> 音感仪 -> 长刃 -> 臂铠 -> 佩枪.
+FORGERY_ZONES = (
+    # 4.0 新联邦（午夜系列）
+    "午夜的追忆",
+    "午夜的暴雨",
+    "午夜的污羽",
+    "午夜的轰燃",
+    "午夜的低鸣",
+    # 3.x 梦州（云渊系列）
+    "陨翼云渊",
+    "静灭云渊",
+    "裂斩云渊",
+    "碎蚀云渊",
+    "沉熄云渊",
+    # 3.x 拉海洛（旧殿 / 终课系列）
+    "荒萋旧殿",
+    "残照终课",
+    "灾逆旧殿",
+    "虚诞终课",
+    "余烬终课",
+    # 2.x 黎那汐塔（庭园 / 海渊系列）
+    "赦罪庭园",
+    "浸礼海渊",
+    "赞颂庭园",
+    "祝祭海渊",
+    "告解海渊",
+    # 1.x 瑝珑（废都 / 之森系列）
+    "熔毁废都",
+    "旋雾之森",
+    "侵蚀废都",
+    "流月之森",
+    "欲燃之森",
+)
+FORGERY_ZONE_TEMPLATES = {
+    "陨翼云渊": "forgery_zone_1.png",
+    "静灭云渊": "forgery_zone_2.png",
+    "裂斩云渊": "forgery_zone_3.png",
+    "碎蚀云渊": "forgery_zone_4.png",
+    "沉熄云渊": "forgery_zone_5.png",
+}
 
 
 def _icon_edges(image):
@@ -310,13 +351,79 @@ class ForgeryChallenge(GuideFrames):
                               region=(.72,.75,.985,.99))
         return None
 
-    def select_row(self, path):
+    def _detail_button_any(self, path):
+        frame = self.read(path)
+        button = frame.find('开启挑战', '开始挑战', '前往挑战', '进入副本',
+                            region=(.72, .75, .985, .99))
+        if button is None:
+            return None, None
+        for zone in FORGERY_ZONES:
+            if frame.find(zone, region=(.30, .03, .98, .31)) is not None:
+                return zone, button
+        return None, None
+
+    def _refill_visible(self, path):
+        match = self.runner._find_daily_template('refill_dialog.png', threshold=.80, screenshot=path)
+        if match is not None and isinstance(getattr(match, 'score', None), (int, float)):
+            return True
+        return self.read(path).find('体力不足', '结晶波片不足', region=(.20, .22, .80, .72)) is not None
+
+    def _domain_objective_visible(self, path):
+        return self.read(path).find(
+            '凝素领域', '击败所有', '剩余敌人', '挑战目标',
+            region=(.01, .08, .32, .48),
+        ) is not None
+
+    def _detect_initial_stage(self):
+        """Detect the current screen so Forgery Challenge can start from anywhere."""
+        if self.runner._capture_for_matching(SCREENSHOT) is False or not SCREENSHOT.is_file():
+            return 'navigate', None
+        if not isinstance(getattr(self.read(SCREENSHOT), 'lines', None), (list, tuple)):
+            return 'navigate', None
+        if self._refill_visible(SCREENSHOT):
+            return 'refill', None
+        settled = self.runner._read_daily_settlement(SCREENSHOT)
+        if isinstance(settled, DailySettlement):
+            return 'settlement', settled
+        claim_btn = self.claim_button(SCREENSHOT)
+        if claim_btn is not None and hasattr(claim_btn, 'center'):
+            return 'claim', claim_btn
+        team_pt = team_start_target(SCREENSHOT)
+        if team_pt is not None:
+            return 'team', team_pt
+        zone_name, detail_btn = self._detail_button_any(SCREENSHOT)
+        if detail_btn is not None:
+            return 'detail', (zone_name, detail_btn)
+        if self.runner._guide_material_page_present(SCREENSHOT) is True:
+            return 'navigate', None
+        if self.challenge_prompt(SCREENSHOT):
+            return 'prompt', None
+        if self.runner._daily_combat_visible(SCREENSHOT) is True or (
+            self.runner._overworld_hud_ready(SCREENSHOT) is True and self.battle(SCREENSHOT) is True
+        ):
+            return 'battle', None
+        if self.runner._daily_battle_end_present(SCREENSHOT, combat_visible=False) is True:
+            return 'reward', None
+        if (self.loaded(SCREENSHOT) is True
+                and self._domain_objective_visible(SCREENSHOT)
+                and self.runner._daily_reward_orb_location(SCREENSHOT)[0] is not None):
+            return 'domain_orb', None
+        return 'navigate', None
+
+    def _list_signature(self, path):
+        with Image.open(path) as image:
+            width, height = image.size
+            crop = image.crop((round(width*.34), round(height*.16),
+                               round(width*.96), round(height*.88))).convert('L').resize((160, 120))
+            return np.asarray(crop, dtype=np.float32)
+
+    def select_row(self, path, scroll_direction=-1):
         title = None
-        if self.target in FORGERY_ZONES:
+        template_name = FORGERY_ZONE_TEMPLATES.get(self.target)
+        if template_name:
             with Image.open(path) as image:
                 width, height = image.size
-            number = FORGERY_ZONES.index(self.target)+1
-            title = self._find_row_label(path, f'forgery_zone_{number}.png', width, height,
+            title = self._find_row_label(path, template_name, width, height,
                                          (.36, .15, .56, .90))
             if title is not None:
                 row = title.center[1]/height
@@ -336,7 +443,8 @@ class ForgeryChallenge(GuideFrames):
         x, y = round(frame.image.width*.90), round(frame.image.height*.62)
         controller = self.runner.controller
         x, y = controller.screenshot_to_client(x, y)
-        controller.wheel_at(x, y, 120 if title is not None and row < .30 else -120 if title else -480)
+        step = 120 if title is not None and row < .30 else -120 if title else 480 * scroll_direction
+        controller.wheel_at(x, y, step)
         return True
 
     def _find_row_label(self, path, template, width, height, region):
@@ -347,8 +455,28 @@ class ForgeryChallenge(GuideFrames):
             region=tuple(round(v*(width if i%2 == 0 else height)) for i, v in enumerate(region)),
         )
 
-    def enter(self):
+    def _start_team_into_domain(self):
+        def start_team(path):
+            target = team_start_target(path)
+            return self.tap(target) if target is not None else False
+        return self.checks.transition('进入凝素领域', self.loaded, start_team,
+                                      require_action=True, timeout=60)
+
+    def enter(self, *, start_detail=None):
         runner = self.runner
+        if start_detail is not None:
+            zone_name, detail_btn = start_detail
+            self.runner.log(f'    检测到已在「{zone_name}」详情页，直接进入当前关卡。')
+            self.tap(detail_btn.center)
+            deadline = time.monotonic() + 25
+            while not runner.stop_event.is_set() and time.monotonic() < deadline:
+                runner._sleep_interruptible(.25)
+                runner._capture_for_matching(SCREENSHOT)
+                if team_start_target(SCREENSHOT) is not None:
+                    return self._start_team_into_domain()
+                if self.battle(SCREENSHOT) or self.challenge_prompt(SCREENSHOT) or self.loaded(SCREENSHOT):
+                    return True
+            raise RuntimeError(f'未能从「{zone_name}」详情页进入凝素领域。')
         runner._capture_for_matching(SCREENSHOT)
         if not runner._guide_material_page_present(SCREENSHOT):
             if not self.guide(SCREENSHOT):
@@ -370,8 +498,11 @@ class ForgeryChallenge(GuideFrames):
 
         if not self.checks.transition('打开凝素领域列表', selected, open_category, timeout=16):
             return False
-        deadline, next_click = time.monotonic()+45, 0.
-        for _ in range(35):
+        deadline, next_click = time.monotonic()+65, 0.
+        scroll_dir = -1
+        last_sig = None
+        stalled = 0
+        for _ in range(50):
             if runner.stop_event.is_set() or time.monotonic() >= deadline:
                 return False
             runner._capture_for_matching(SCREENSHOT)
@@ -385,17 +516,24 @@ class ForgeryChallenge(GuideFrames):
                 if button is not None:
                     self.tap(button.center)
                     next_click = time.monotonic()+1.5
+                    stalled = 0
                 elif selected(SCREENSHOT):
-                    self.select_row(SCREENSHOT)
+                    sig = self._list_signature(SCREENSHOT)
+                    if last_sig is not None and float(np.abs(sig - last_sig).mean()) < 1.2:
+                        stalled += 1
+                        if stalled >= 2:
+                            scroll_dir = -scroll_dir
+                            stalled = 0
+                            self.runner.log(f'    凝素领域列表已到边界，反向滚动查找「{self.target}」。')
+                    else:
+                        stalled = 0
+                    last_sig = sig
+                    self.select_row(SCREENSHOT, scroll_direction=scroll_dir)
                     next_click = time.monotonic()+.45
             runner._sleep_interruptible(.20)
         else:
             raise RuntimeError(f'未能确认凝素领域「{self.target}」的入口。')
-        def start_team(path):
-            target = team_start_target(path)
-            return self.tap(target) if target is not None else False
-        return self.checks.transition('进入凝素领域', self.loaded, start_team,
-                                      require_action=True, timeout=60)
+        return self._start_team_into_domain()
 
     def start_combat(self, *, approach):
         interacted = False
@@ -446,21 +584,66 @@ class ForgeryChallenge(GuideFrames):
         self.runner.log(f'    凝素领域第{cycle}轮已领取奖励。')
 
     def run(self, step):
-        if not self.enter():
-            if not self.runner.stop_event.is_set():
-                raise RuntimeError(f'等待凝素领域「{self.target}」入口超时。')
-            return
+        stage, payload = self._detect_initial_stage()
+        if stage == 'refill':
+            raise TaskNeedsReview('凝素领域体力不足，已停止刷取。')
+        if stage == 'settlement':
+            self.runner.log('    检测到已在凝素领域结算界面，直接点击「重新挑战」继续刷取。')
+            self.runner._click_daily_settlement_action('restart')
+            self.runner._daily_restart_pending = False
+            start_mode = 'prompt'
+        elif stage == 'claim':
+            self.runner.log('    检测到已在领奖弹窗，直接领取当前轮奖励并继续。')
+            start_mode = 'claim'
+        elif stage == 'reward':
+            self.runner.log('    检测到当前战斗已结束，直接前往领取奖励并继续。')
+            start_mode = 'reward'
+        elif stage == 'battle':
+            self.runner.log('    检测到已在凝素领域战斗中，直接接管战斗并继续刷取。')
+            start_mode = 'battle'
+        elif stage in ('prompt', 'domain_orb'):
+            self.runner.log('    检测到已进入凝素领域，直接靠近光球开启挑战。')
+            start_mode = 'prompt'
+        elif stage == 'team':
+            self.runner.log('    检测到已在编队出发界面，直接进入凝素领域。')
+            if not self._start_team_into_domain():
+                if not self.runner.stop_event.is_set():
+                    raise RuntimeError('从编队界面进入凝素领域超时。')
+                return
+            start_mode = 'prompt'
+        elif stage == 'detail':
+            if not self.enter(start_detail=payload):
+                if not self.runner.stop_event.is_set():
+                    raise RuntimeError(f'未能从详情页进入凝素领域「{payload[0]}」。')
+                return
+            start_mode = 'prompt'
+        else:
+            if not self.enter():
+                if not self.runner.stop_event.is_set():
+                    raise RuntimeError(f'等待凝素领域「{self.target}」入口超时。')
+                return
+            start_mode = 'prompt'
         cycles = max(1, int(self.runner.max_cycles or 1))
         for cycle in range(1, cycles+1):
-            if not self.start_combat(approach=True):
-                return
-            while not self.runner.stop_event.is_set():
-                self.runner._run_tower_battle(step, SCREENSHOT, mode='forgery', end_check=self.battle_ended)
-                if self.runner.stop_event.is_set():
+            cur_mode = start_mode if cycle == 1 else 'prompt'
+            if cur_mode == 'prompt':
+                if not self.start_combat(approach=True):
                     return
-                if self.runner._collect_daily_reward(cycle, claim_dialog=self.claim_button,
-                                                     claim_reward=self.claim):
-                    break
+            if cur_mode in ('prompt', 'battle'):
+                while not self.runner.stop_event.is_set():
+                    self.runner._run_tower_battle(step, SCREENSHOT, mode='forgery', end_check=self.battle_ended)
+                    if self.runner.stop_event.is_set():
+                        return
+                    if self.runner._collect_daily_reward(cycle, claim_dialog=self.claim_button,
+                                                         claim_reward=self.claim):
+                        break
+            elif cur_mode == 'reward':
+                while not self.runner.stop_event.is_set():
+                    if self.runner._collect_daily_reward(cycle, claim_dialog=self.claim_button,
+                                                         claim_reward=self.claim):
+                        break
+            elif cur_mode == 'claim':
+                self.claim(cycle)
             if self.runner.stop_event.is_set():
                 return
             self.runner._wait_for_daily_success(cycle)
