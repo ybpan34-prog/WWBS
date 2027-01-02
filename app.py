@@ -1209,6 +1209,7 @@ class App:
             orb_value = .45
         self.daily_orb_confidence = StringVar(value=f'{orb_confidence(orb_value):.0%}')
         self.auto_shutdown_enabled = BooleanVar(value=self._load_app_flag("shutdown_after_task"))
+        self.auto_close_game_enabled = BooleanVar(value=self._load_app_flag("close_game_after_task"))
         self.weekly_test_mode = BooleanVar(value=self._load_app_flag("weekly_test_mode"))
         self.story_skip_enabled = BooleanVar(value=False)
         self.four_c_location = StringVar(value="副本")
@@ -2106,6 +2107,9 @@ class App:
     def _save_auto_shutdown_setting(self) -> None:
         self._save_app_flag("shutdown_after_task", self.auto_shutdown_enabled.get())
 
+    def _save_auto_close_game_setting(self) -> None:
+        self._save_app_flag("close_game_after_task", self.auto_close_game_enabled.get())
+
     def _save_weekly_test_mode(self) -> None:
         try:
             self._save_app_flag("weekly_test_mode", self.weekly_test_mode.get())
@@ -2226,6 +2230,16 @@ class App:
     def _set_auto_shutdown_enabled(self, enabled: bool) -> None:
         self.auto_shutdown_enabled.set(bool(enabled))
         self._apply_auto_shutdown_setting()
+
+    def _apply_auto_close_game_setting(self) -> None:
+        self._save_auto_close_game_setting()
+        state = "开启" if self.auto_close_game_enabled.get() else "关闭"
+        self.status.set(f"任务完成后自动关闭鸣潮：{state}")
+        self._log(f"任务完成自动关闭鸣潮已{state}。")
+
+    def _set_auto_close_game_enabled(self, enabled: bool) -> None:
+        self.auto_close_game_enabled.set(bool(enabled))
+        self._apply_auto_close_game_setting()
 
     @staticmethod
     def _load_daily_zone() -> str:
@@ -3772,6 +3786,17 @@ class App:
         Label(
             quick_settings,
             text="更改后自动保存；手动停止、执行失败和预演不会关机。",
+            fg=COLORS["muted"], bg=COLORS["panel_alt"],
+            wraplength=420, justify=LEFT,
+        ).pack(anchor="w")
+        Checkbutton(
+            quick_settings, text="任务完成自动关闭鸣潮", variable=self.auto_close_game_enabled,
+            command=self._apply_auto_close_game_setting, bg=COLORS["panel_alt"],
+            activebackground=COLORS["panel_alt"], fg=COLORS["text"],
+        ).pack(anchor="w", pady=(8, 3))
+        Label(
+            quick_settings,
+            text="更改后自动保存；仅关闭鸣潮客户端，手动停止、执行失败和预演不会关闭。",
             fg=COLORS["muted"], bg=COLORS["panel_alt"],
             wraplength=420, justify=LEFT,
         ).pack(anchor="w")
@@ -8827,11 +8852,105 @@ class App:
 
             self.root.after(0, finish_ui)
 
+    @staticmethod
+    def _find_wuthering_waves_windows() -> list[int]:
+        """Return visible game client HWNDs (UnrealWindow only; excludes launchers)."""
+        from windows_client import user32
+        matches: list[int] = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def visit(hwnd, _lparam):
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            title = ClientWindowController._window_title(hwnd).strip().lower()
+            kind = ClientWindowController._window_class_name_for(hwnd)
+            if kind == "UnrealWindow" and title in ("鸣潮", "鳴潮", "wuthering waves"):
+                matches.append(int(hwnd))
+            return True
+
+        user32.EnumWindows(visit, 0)
+        return matches
+
+    @staticmethod
+    def _close_wuthering_waves_windows(hwnds: list[int], *, wait_seconds: float = 5.0) -> list[int]:
+        """Send WM_CLOSE gracefully to each game window; force-terminate only verified game executables if hung."""
+        from windows_client import user32
+        wm_close = 0x0010
+        pid_by_hwnd: dict[int, int] = {}
+        for hwnd in hwnds:
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value:
+                pid_by_hwnd[hwnd] = int(pid.value)
+            user32.PostMessageW(hwnd, wm_close, 0, 0)
+        deadline = time.monotonic() + max(0.0, wait_seconds)
+        remaining = [hwnd for hwnd in hwnds if user32.IsWindow(hwnd)]
+        while remaining and time.monotonic() < deadline:
+            time.sleep(0.25)
+            remaining = [hwnd for hwnd in remaining if user32.IsWindow(hwnd)]
+        forced_pids: list[int] = []
+        if not remaining:
+            return forced_pids
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        allowed = {"client-win64-shipping.exe", "wuthering waves.exe"}
+        for hwnd in remaining:
+            pid = pid_by_hwnd.get(hwnd)
+            if not pid or pid in forced_pids:
+                continue
+            handle = kernel.OpenProcess(0x1001, False, pid)
+            if not handle:
+                continue
+            try:
+                buf = ctypes.create_unicode_buffer(1024)
+                size = wintypes.DWORD(len(buf))
+                if kernel.QueryFullProcessImageNameW(wintypes.HANDLE(handle), 0, buf, ctypes.byref(size)):
+                    if Path(buf.value).name.lower() in allowed:
+                        kernel.TerminateProcess(wintypes.HANDLE(handle), 0)
+                        forced_pids.append(pid)
+            finally:
+                kernel.CloseHandle(wintypes.HANDLE(handle))
+        return forced_pids
+
+    def _schedule_close_game(self) -> None:
+        hwnds = self._find_wuthering_waves_windows()
+        if not hwnds:
+            self._log("任务正常完成，未检测到运行中的鸣潮窗口，无需关闭。")
+            return
+        self._log("任务正常完成，正在关闭鸣潮客户端。")
+        self._pet_feedback("review", "任务已经完成，正在关闭鸣潮客户端。", 6000)
+
+        def worker():
+            try:
+                forced = self._close_wuthering_waves_windows(hwnds)
+                if forced:
+                    self._log(f"鸣潮客户端未在 5 秒内退出，已结束进程（PID: {', '.join(map(str, forced))}）。")
+                else:
+                    self._log("鸣潮客户端已关闭。")
+            except OSError as exc:
+                self._log(f"自动关闭鸣潮失败: {exc}")
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def _handle_successful_task_completion(self) -> None:
         self._pet_feedback("review", self._event_line("task_complete"))
+        last_tasks = getattr(self, "_last_started_tasks", [])
+        close_var = getattr(self, "auto_close_game_enabled", None)
+        skip_close = any(
+            any(step.action in {"story_skip", "launch_game"} for step in task.steps)
+            for task in last_tasks
+        )
+        if (
+            close_var is not None
+            and close_var.get()
+            and not self.dry_run.get()
+            and not self._manual_stop_requested
+            and not skip_close
+        ):
+            self._schedule_close_game()
         if any(any(step.action in {"tower_challenge", "forgery_challenge", "story_skip",
                                    "second_solaris", "wuwu_post", "dice_duel"} for step in task.steps)
-               for task in getattr(self, "_last_started_tasks", [])):
+               for task in last_tasks):
             self._log("本次任务已停止输入，保持当前／结算界面，不再操作，也不自动关机。")
             return
         if (

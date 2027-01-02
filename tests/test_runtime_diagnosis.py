@@ -271,6 +271,57 @@ class RuntimeDiagnosisTests(unittest.TestCase):
                     app._handle_successful_task_completion()
                 popen.assert_not_called()
 
+    def test_auto_close_game_respects_flags_and_excluded_tasks(self) -> None:
+        # Normal task (including forgery_challenge) closes game when enabled, without shutting down PC for forgery.
+        app = self._shutdown_app(enabled=True)
+        app.auto_close_game_enabled = Mock(get=Mock(return_value=True))
+        app._last_started_tasks = [Mock(steps=[app_module.Step(action="forgery_challenge")])]
+        app._schedule_close_game = Mock()
+        with patch.object(app_module.subprocess, "Popen") as popen:
+            app._handle_successful_task_completion()
+        app._schedule_close_game.assert_called_once()
+        popen.assert_not_called()
+
+        # Both enabled on daily_routine -> closes game AND schedules shutdown.
+        app2 = self._shutdown_app(enabled=True)
+        app2.auto_close_game_enabled = Mock(get=Mock(return_value=True))
+        app2._last_started_tasks = [Mock(steps=[app_module.Step(action="daily_routine")])]
+        app2._schedule_close_game = Mock()
+        with patch.object(app_module.subprocess, "Popen") as popen:
+            app2._handle_successful_task_completion()
+        app2._schedule_close_game.assert_called_once()
+        popen.assert_called_once()
+
+        # Excluded tasks, dry_run, and manual stop never close game.
+        for dry_run, stopped, action in (
+            (True, False, "daily_routine"),
+            (False, True, "daily_routine"),
+            (False, False, "story_skip"),
+            (False, False, "launch_game"),
+        ):
+            with self.subTest(dry_run=dry_run, stopped=stopped, action=action):
+                app3 = self._shutdown_app(enabled=False, dry_run=dry_run, manually_stopped=stopped)
+                app3.auto_close_game_enabled = Mock(get=Mock(return_value=True))
+                app3._last_started_tasks = [Mock(steps=[app_module.Step(action=action)])]
+                app3._schedule_close_game = Mock()
+                app3._handle_successful_task_completion()
+                app3._schedule_close_game.assert_not_called()
+
+    def test_auto_close_game_persists_in_app_settings(self) -> None:
+        import json
+        import tempfile
+        instance = App.__new__(App)
+        instance.auto_close_game_enabled = Mock(get=Mock(return_value=True))
+        instance.status = Mock()
+        instance._log = Mock()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            app_module, "APP_SETTINGS_CONFIG", Path(tmp) / "app-settings.json"
+        ):
+            instance._apply_auto_close_game_setting()
+            saved = json.loads(app_module.APP_SETTINGS_CONFIG.read_text(encoding="utf-8"))
+            self.assertTrue(saved["close_game_after_task"])
+            self.assertTrue(instance._load_app_flag("close_game_after_task"))
+
     def test_native_windows_icon_is_sent_to_taskbar_window(self) -> None:
         window = Mock()
         window.winfo_id.return_value = 111
