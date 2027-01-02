@@ -305,6 +305,43 @@ class DiceDuelUpgradedVisionTests(unittest.TestCase):
         ef_two = _mock_ocr([("菲亚赫拉", 1320, 540, 120, 35), ("挑战", 1320, 610, 80, 35)])
         self.assertEqual(_plan_ocr_action(ef_two, skip_npc_challenge=False), ("滚轮切至「挑战」并交互", "wheel_f"))
 
+    def test_edit_page_tilted_preset_fallback_hits_button_center(self):
+        # On the equipment edit page, OCR misses the tilted 「预设方案」 pill; fallback must click (1176, 868).
+        import tempfile
+        from pathlib import Path
+        import threading
+        from unittest import mock
+        from tasks.dice_duel_vision import preset_card_badge_box
+
+        # Verify badge box covers the full top edge of 'X/10' badges (y=216..254, trimmed left dice overlap).
+        self.assertLessEqual(preset_card_badge_box(0, 0)[1], 220)
+        self.assertGreaterEqual(preset_card_badge_box(0, 0)[3], 252)
+
+        taps: list[tuple[int, int]] = []
+        stop = threading.Event()
+
+        class FakeRunner:
+            dry_run = False
+            stop_event = stop
+            def __init__(self):
+                self.logs = []
+                self.controller = mock.Mock()
+                self.controller.tap.side_effect = lambda x, y, **kw: (taps.append((x, y)), stop.set())
+            def log(self, msg):
+                self.logs.append(msg)
+            def _capture_for_matching(self, path, loading=True):
+                Image.new("RGB", (1920, 1080), (20, 20, 20)).save(path)
+                return True
+
+        runner = FakeRunner()
+        session = DiceDuelSession(runner, max_matches=1)
+        ef_edit = _mock_ocr([("装备调整", 100, 60, 140, 40), ("品质顺序", 280, 930, 140, 40)])
+        with mock.patch.object(session, "_ocr_frame", return_value=ef_edit), \
+             mock.patch("tasks.dice_duel.observe_board") as obs_mock:
+            obs_mock.return_value = mock.Mock(state="waiting", dice=(), width=1920, height=1080, spotlight_point=None)
+            session.run()
+        self.assertEqual(taps, [(1176, 868)])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -245,7 +245,7 @@ def _plan_ocr_action(
         return ("自动选择拥有数最多的预设方案", "pick_best_preset")
     if frame.find("请选择残象徽记", region=(0.04, 0.08, 0.36, 0.22)):
         preset_btn = frame.find("预设方案", region=(0.64, 0.80, 0.84, 0.96))
-        return ("点击预设方案", preset_btn.center if preset_btn else scale_point((1407, 958), w, h))
+        return ("点击预设方案", preset_btn.center if preset_btn else scale_point((1406, 951), w, h))
     if frame.find("品质顺序", region=(0.04, 0.84, 0.34, 0.99)) or frame.find("完成调整", region=(0.68, 0.78, 0.96, 0.98)):
         return ("自动装备最高品质方块", "auto_equip_dice")
     if frame.find("装备调整", region=(0.02, 0.02, 0.25, 0.14)):
@@ -1693,13 +1693,13 @@ class DiceDuelSession:
                                     w_img, h_img = ef.image.size
                                     if not preset_applied:
                                         # Arrived directly at edit page (e.g. scheme list full): click 预设方案 first.
-                                        preset_edit = ef.find("预设方案", region=(0.50, 0.78, 0.76, 0.94))
+                                        preset_edit = ef.find("预设方案", region=(0.48, 0.72, 0.76, 0.92))
                                         self.runner.log("    当前处于编辑页，点击「预设方案」打开预设列表。")
-                                        self._tap(*(preset_edit.center if preset_edit else scale_point((1150, 922), w_img, h_img)), wait=0.75)
+                                        self._tap(*(preset_edit.center if preset_edit else scale_point((1176, 868), w_img, h_img)), wait=0.75)
                                         last_action_at = time.monotonic()
                                         continue
                                     self.runner.log("    预设已应用，点击「完成调整」。")
-                                    self._tap(*scale_point((1527, 938), w_img, h_img), wait=0.9)
+                                    self._tap(*scale_point((1548, 934), w_img, h_img), wait=0.9)
                                     preset_pending_use = True
                                     last_action_at = time.monotonic()
                                     continue

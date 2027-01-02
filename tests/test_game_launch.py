@@ -145,6 +145,39 @@ class LaunchTests(unittest.TestCase):
             with patch.object(g, 'lines', return_value=rows('进入戲')):
                 self.assertEqual(g.official_start_button(frame, Mock(), Mock()), (1410, 745))
 
+    def test_official_shimmer_animation_still_clicks_start(self):
+        import threading
+        stop = threading.Event()
+        client = Mock(hwnd=42)
+        client.is_foreground.return_value = True
+        client.tap.side_effect = lambda *a, **kw: stop.set() or {}
+        with g.tempfile.TemporaryDirectory() as folder:
+            base = Path(folder) / 'base.png'
+            shimmer = Path(folder) / 'shimmer.png'
+            im1 = g.Image.new('RGB', (1600, 900), (20, 20, 20))
+            im1.paste((61, 200, 193), (1260, 710, 1560, 780))
+            im1.paste((12, 24, 28), (1340, 730, 1480, 758))
+            im1.save(base)
+            im2 = g.Image.new('RGB', (1600, 900), (20, 20, 20))
+            # Simulate bright white sheen sweeping over the cyan button (diff ~55 > old limit 9!)
+            im2.paste((141, 245, 240), (1260, 710, 1560, 780))
+            im2.paste((40, 60, 65), (1340, 730, 1480, 758))
+            im2.save(shimmer)
+            frames = [base, shimmer]
+            def cap(path, **kw):
+                shutil.copyfile(frames.pop(0) if frames else shimmer, path)
+            client.screencap.side_effect = cap
+            with patch.object(g, 'window', side_effect=lambda ch=None: 42 if ch else None), \
+                 patch.object(g, 'user32') as api, \
+                 patch.object(g, 'WindowsOcr'), \
+                 patch.object(g, 'inspect_frame', return_value=('启动游戏', (1410, 745))), \
+                 patch.object(g, 'choose', return_value=('官服', None)), \
+                 patch.object(g, 'ClientWindowController', return_value=client), \
+                 patch.object(stop, 'wait'):
+                api.IsIconic.return_value = False
+                g.prepare(Mock(), {'channel': '官服'}, stop, Mock(), True)
+            client.tap.assert_called_once_with(1410, 745, precise=True, verify_bounds=True, foreground_only=True)
+
     def test_pre_cancel(self):
         with patch.object(g,'window') as window:
             g.prepare(None,{},Mock(is_set=lambda:True),print,True)

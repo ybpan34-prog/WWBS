@@ -72,6 +72,7 @@ class Combat4CTask:
         )
         farm_started = time.monotonic()
         self._4c_absorbed_count = 0
+        suppress_summary_notice = False
         try:
             if self.boss_challenge is not None and not self.boss_challenge.enter(self):
                 return
@@ -113,23 +114,31 @@ class Combat4CTask:
                 if overworld:
                     self._wait_4c_overworld_boss()
                 else:
+                    if self.skip_4c_absorb or not should_absorb:
+                        # Allow the 「挑战成功」 victory banner/slow-mo to settle before pressing Esc.
+                        self._sleep_interruptible(0.8)
                     self._restart_4c_challenge(cycle_index + 1)
                     if self.boss_challenge is not None:
                         self.boss_challenge.wait_for_battle(self)
                 cycle_index += 1
+        except Exception as exc:
+            if not isinstance(exc, TaskSafetyStop) and not self.stop_event.is_set():
+                suppress_summary_notice = True
+            raise
         finally:
             try:
                 self.controller.release_keys(("W", "A", "S", "D", "SPACE", "1", "2", "3", "4"))
             except Exception as exc:
                 self.log(f"    释放战斗按键时遇到问题: {exc}")
-            elapsed = max(0, int(time.monotonic() - farm_started))
-            hours, rem = divmod(elapsed, 3600)
-            minutes = rem // 60
-            absorbed = int(getattr(self, "_4c_absorbed_count", 0))
-            summary = f"本次运行{hours}小时{minutes}分钟，共成功吸收{absorbed}只声骸"
-            self.log(f"    {summary}")
-            if callable(getattr(self, "notice", None)):
-                self.notice(summary)
+            if not suppress_summary_notice:
+                elapsed = max(0, int(time.monotonic() - farm_started))
+                hours, rem = divmod(elapsed, 3600)
+                minutes = rem // 60
+                absorbed = int(getattr(self, "_4c_absorbed_count", 0))
+                summary = f"本次运行{hours}小时{minutes}分钟，共成功吸收{absorbed}只声骸"
+                self.log(f"    {summary}")
+                if callable(getattr(self, "notice", None)):
+                    self.notice(summary)
 
     def _run_4c_battle(self, step: Step, skill_key: str, ultimate_key: str, cycle_index: int) -> None:
         started = time.monotonic()
@@ -1330,31 +1339,45 @@ class Combat4CTask:
     def _restart_4c_challenge(self, next_cycle: int) -> None:
         if self.stop_event.is_set():
             return
-        self.log(f"    按 Esc 并准备第 {next_cycle} 轮。")
-        self.controller.press_key("ESC", 70)
-        self._sleep_interruptible(0.85)
-        if self.stop_event.is_set():
-            return
-        probe = Step(
-            action="tap_image",
-            template="restart_challenge_v4.png",
-            templates=["restart_challenge_v4.png", "restart_challenge.png"],
-            threshold=0.75,
-            timeout=10.0,
-            offset_x=0,
-            offset_y=0,
-        )
-        try:
-            x, y, score = self._find_image(probe)
-        except RuntimeError:
+        last_error: RuntimeError | None = None
+        for attempt, wait_timeout in enumerate((3.5, 4.0, 6.0), start=1):
             if self.stop_event.is_set():
                 return
-            raise
-        if self.stop_event.is_set():
+            if attempt == 1:
+                self.log(f"    按 Esc 并准备第 {next_cycle} 轮。")
+            else:
+                self._sleep_interruptible(0.6)
+                if self.stop_event.is_set():
+                    return
+                self.log(f"    未识别到「重新挑战」，重试按 Esc（第 {attempt}/3 次）。")
+            self.controller.press_key("ESC", 70)
+            self._sleep_interruptible(0.85)
+            if self.stop_event.is_set():
+                return
+            probe = Step(
+                action="tap_image",
+                template="restart_challenge_v4.png",
+                templates=["restart_challenge_v4.png", "restart_challenge.png"],
+                threshold=0.75,
+                timeout=wait_timeout,
+                offset_x=0,
+                offset_y=0,
+            )
+            try:
+                x, y, score = self._find_image(probe)
+            except RuntimeError as exc:
+                if self.stop_event.is_set():
+                    return
+                last_error = exc
+                continue
+            if self.stop_event.is_set():
+                return
+            self.log(f"    找到重新挑战按钮：({x}, {y})，相似度 {score:.3f}。")
+            self.controller.tap(x, y)
+            self._sleep_interruptible(3.0)
             return
-        self.log(f"    找到重新挑战按钮：({x}, {y})，相似度 {score:.3f}。")
-        self.controller.tap(x, y)
-        self._sleep_interruptible(3.0)
+        if last_error is not None:
+            raise last_error
 
     @staticmethod
     def _boss_health_ratio(screenshot: Path) -> float:

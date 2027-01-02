@@ -261,14 +261,14 @@ def official_start_button(frame, ocr, stop):
     x0, y0 = int(w * 0.68), int(h * 0.68)
     roi = np.asarray(image.crop((x0, y0, w, h))).astype(int)
     r, g, b = roi.transpose(2, 0, 1)
-    cyan = ((g > 115) & (b > 110) & (g - r > 50) & (b - r > 45)).astype(np.uint8) * 255
+    cyan = ((g > 110) & (b > 105) & (g - r > 32) & (b - r > 28)).astype(np.uint8) * 255
     num, _, stats, _ = cv2.connectedComponentsWithStats(cyan)
     candidates = []
     for i in range(1, num):
         x, y, cw, ch, area = stats[i]
         if not (0.10 * w <= cw <= 0.30 * w and 0.04 * h <= ch <= 0.16 * h):
             continue
-        if area / max(1, cw * ch) < 0.72:
+        if area / max(1, cw * ch) < 0.65:
             continue
         aspect = cw / max(1, ch)
         if not (2.8 <= aspect <= 6.2):
@@ -572,12 +572,21 @@ def prepare(controller, config, stop, log, standalone):
                             if im.size != size:
                                 continue
                             diff = ImageChops.difference(before, im.crop(region).convert('L'))
-                            max_diff = 28 if action in ('点击连接', '进入游戏') else 9
-                            if action != '领取月卡' and ImageStat.Stat(diff).mean[0] > max_diff:
+                            diff_mean = ImageStat.Stat(diff).mean[0]
+                            max_diff = 85 if action in ('启动游戏', '点击连接', '进入游戏') else 9
+                            if action != '领取月卡' and diff_mean > max_diff:
+                                now_m = time.monotonic()
+                                if now_m - getattr(client, '_wwbs_skip_log_at', 0) >= 8:
+                                    client._wwbs_skip_log_at = now_m
+                                    log(f'启动流程：{action} 按钮动画波动较大（diff={diff_mean:.1f}>{max_diff}），稍后重试确认。')
                                 continue
                         checked, updated = identify()
-                        max_shift = 8 if action in ('点击连接', '进入游戏', '领取月卡') else 4
+                        max_shift = 16 if action == '启动游戏' else (8 if action in ('点击连接', '进入游戏', '领取月卡') else 4)
                         if checked != action or not updated or max(abs(x-updated[0]), abs(y-updated[1])) > max_shift:
+                            now_m = time.monotonic()
+                            if now_m - getattr(client, '_wwbs_skip_log_at', 0) >= 8:
+                                client._wwbs_skip_log_at = now_m
+                                log(f'启动流程：{action} 复核未稳定（checked={checked}, updated={updated}），稍后重试。')
                             continue
                         if stop.is_set():
                             return

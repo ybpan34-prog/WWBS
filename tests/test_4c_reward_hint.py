@@ -125,6 +125,25 @@ class BattleEndTests(unittest.TestCase):
         runner._restart_4c_challenge(3)
         runner.controller.tap.assert_not_called()
 
+    def test_restart_retries_esc_when_first_press_is_swallowed(self):
+        runner = app.TaskRunner(Mock(), Mock(), dry_run=False)
+        runner._sleep_interruptible = Mock()
+        runner._find_image = Mock(side_effect=[RuntimeError("not found"), (645, 663, 0.91)])
+        runner._restart_4c_challenge(9)
+        self.assertEqual(runner.controller.press_key.call_count, 2)
+        runner.controller.tap.assert_called_once_with(645, 663)
+
+    def test_transient_error_suppresses_summary_popup(self):
+        notice = Mock()
+        runner = app.TaskRunner(Mock(), Mock(), dry_run=False, skip_4c_absorb=True, max_cycles=5, notice=notice)
+        runner.controller.normalize_input_binding = lambda k: k
+        runner._sleep_interruptible = Mock()
+        runner._run_4c_battle = Mock()
+        runner._restart_4c_challenge = Mock(side_effect=RuntimeError("transient miss"))
+        with self.assertRaisesRegex(RuntimeError, "transient miss"):
+            runner._run_4c_combat(app.Step(action="combat_4c", text="domain"))
+        notice.assert_not_called()
+
     def test_bright_boss_name_region_alone_cannot_keep_battle_alive(self):
         runner = app.TaskRunner(Mock(), Mock())
         runner._capture_for_matching = Mock()

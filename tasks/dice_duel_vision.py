@@ -862,9 +862,9 @@ def preset_card_slot_center(row: int, col: int) -> tuple[int, int]:
 
 def preset_card_badge_box(row: int, col: int) -> tuple[int, int, int, int]:
     """Canonical 1920x1080 crop box (x1, y1, x2, y2) for the top-right 'X/10' badge."""
-    x1 = 832 if col == 0 else 1630
-    y1 = 234 + row * 218
-    return (x1, y1, x1 + 108, y1 + 40)
+    x1 = 850 if col == 0 else 1648
+    y1 = 216 + row * 218
+    return (x1, y1, x1 + 90, y1 + 38)
 
 
 def parse_owned_ratio(text: str) -> tuple[int, int] | None:
